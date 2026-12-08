@@ -511,52 +511,126 @@ bool I2SClass::pause(bool pause)
     return true;
 }
 
-/* What is this function for? inherited from adafruit?
- *
+/*
+ * Put the peripheral into the requested direction.  Every Stream entry point
+ * starts here: a transfer can only begin from READY, and asking for the
+ * direction it is already in is not an error.
  */
-
-int I2SClass::available()
+bool I2SClass::_enterDirection(bool isTX)
 {
-    uint32_t xf_offset, xf_index, xf_count;
-
-    /* The offset update below is a read-modify-write shared with the DMA ISR. */
-    IrqLock lock;
+    if (isTX) {
+        switch (_state) {
+        case I2S_STATE_READY:
+            i2s_dev_transmit(_i2s_d);
+            _state = I2S_STATE_TRANSMIT;
+            return true;
+        case I2S_STATE_TRANSMIT:
+            return true;
+        default:
+            return false;
+        }
+    }
 
     switch (_state) {
     case I2S_STATE_READY:
         i2s_dev_receive(_i2s_d);
         _state = I2S_STATE_RECEIVE;
-        break;
+        return true;
     case I2S_STATE_RECEIVE:
-        break;
+        return true;
     default:
+        return false;
+    }
+}
+
+/*
+ * Load and enable one non-circular DMA transfer out of buffer xf_index, then
+ * let the peripheral raise DMA requests.  The interrupt is attached here, not
+ * at begin(), so the handler only exists while a transfer is in flight.
+ */
+void I2SClass::_dmaStartTx(uint32_t xf_index)
+{
+    dma_setup_transfer(_i2sDmaDev, _i2sTxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
+            (volatile uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE |  DMA_FROM_MEM | DMA_TRNS_CMPLT));
+
+    dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, I2S_BUFFER_SIZE/2);
+
+    dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, _eventCallback);
+
+    dma_enable(_i2sDmaDev, _i2sTxDmaChannel);
+
+    spi_tx_dma_enable(_i2s_d);
+}
+
+/*
+ * The receive side of _dmaStartTx().  The peripheral's DMA request goes on
+ * last, once the channel is configured and running, so no request can turn up
+ * for a channel that is not set up yet.
+ */
+void I2SClass::_dmaStartRx(uint32_t xf_index)
+{
+    dma_setup_transfer(_i2sDmaDev, _i2sRxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
+            (uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
+
+    dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
+
+    dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
+
+    dma_enable(_i2sDmaDev, _i2sRxDmaChannel);
+
+    spi_rx_dma_enable(_i2s_d);
+}
+
+/*
+ * Arm a non-circular receive transfer if one is not already in flight.
+ *
+ * available(), peek() and read() all have to do this before they can look at
+ * any data: whichever of them is called first after a transfer completed is
+ * the one that hands the next buffer to the DMA engine.  A completion that
+ * arrived while the previous buffer was still being drained is picked up from
+ * _xf_pending.  The caller must hold IrqLock: the index/count flip below is
+ * the same word the DMA ISR writes.
+ */
+void I2SClass::_rxArm()
+{
+    if (_xf_active) {
+        return;
+    }
+
+    uint32_t xf_offset = _xf_offset;
+    uint32_t xf_index  = xf_offset >> 31;
+    uint32_t xf_count  = xf_offset & 0x7fffffff;
+
+    if (xf_count != 0) {
+        return;
+    }
+
+    if (_xf_pending)
+    {
+        _xf_pending = false;
+        xf_count = I2S_BUFFER_SIZE;
+    }
+
+    _xf_active = true;
+    _xf_offset = ((xf_index ^ 1) << 31) | xf_count;
+
+    _dmaStartRx(xf_index);
+}
+
+/*
+ * How many bytes are waiting in the receive buffer.  Inherited from the
+ * Adafruit library; the count is a single aligned word, so it needs no guard.
+ */
+
+int I2SClass::available()
+{
+    if (!_enterDirection(false)) {
         return 0;
     }
 
-    if (!_xf_active)
     {
-        xf_offset = _xf_offset;
-        xf_index  = xf_offset >> 31;
-        xf_count  = xf_offset & 0x7fffffff;
-
-        if (xf_count == 0)
-        {
-            if (_xf_pending)
-            {
-                _xf_pending = false;
-                xf_count = I2S_BUFFER_SIZE;
-            }
-
-            _xf_active = true;
-            _xf_offset = ((xf_index ^ 1) << 31) | xf_count;
-
-            dma_setup_transfer(_i2sDmaDev, _i2sRxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                    (uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
-
-            dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
-            dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
-            dma_enable(_i2sDmaDev, _i2sRxDmaChannel);
-        }
+        IrqLock lock;
+        _rxArm();
     }
 
     return (_xf_offset & 0x7fffffff);
@@ -570,48 +644,14 @@ int I2SClass::peek()
 {
     uint32_t xf_offset, xf_index, xf_count;
 
-    /* The offset update below is a read-modify-write shared with the DMA ISR. */
-    IrqLock lock;
-
-    switch (_state) {
-    case I2S_STATE_READY:
-        i2s_dev_receive(_i2s_d);
-        _state = I2S_STATE_RECEIVE;
-        break;
-    case I2S_STATE_RECEIVE:
-        break;
-    default:
+    if (!_enterDirection(false)) {
         return 0;
     }
 
-    if (!_xf_active)
     {
-        xf_offset = _xf_offset;
-        xf_index  = xf_offset >> 31;
-        xf_count  = xf_offset & 0x7fffffff;
-
-        if (xf_count == 0)
-        {
-
-            if (_xf_pending)
-            {
-                _xf_pending = false;
-                xf_count = I2S_BUFFER_SIZE;
-            }
-
-            _xf_active = true;
-            _xf_offset = ((xf_index ^ 1) << 31) | xf_count;
-
-            spi_rx_dma_enable(_i2s_d); // function part of the core, don't need own one.
-
-            dma_setup_transfer(_i2sDmaDev, _i2sRxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                    (uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
-
-            dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
-            dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
-            dma_enable(_i2sDmaDev, _i2sRxDmaChannel);
-
-        }
+        /* Arming flips the index/count word that the DMA ISR also writes. */
+        IrqLock lock;
+        _rxArm();
     }
 
     xf_offset = _xf_offset;
@@ -654,98 +694,47 @@ int I2SClass::read()
 
 int I2SClass::read(void* buffer, size_t size)
 {
-    uint32_t xf_offset, xf_index, xf_count;
-
-    switch (_state) {
-    case I2S_STATE_READY:
-        i2s_dev_receive(_i2s_d);
-        _state = I2S_STATE_RECEIVE;
-        break;
-    case I2S_STATE_RECEIVE:
-        break;
-    default:
+    if (!_enterDirection(false)) {
         return 0;
     }
 
-    if (!_xf_active)
+    uint32_t xf_index, xf_count;
+
     {
-        xf_offset = _xf_offset;
-        xf_index  = xf_offset >> 31;
-        xf_count  = xf_offset & 0x7fffffff;
+        IrqLock lock;
+        _rxArm();
 
-        if (xf_count == 0)
-        {
+        uint32_t xf_offset = _xf_offset;
+        xf_index = xf_offset >> 31;
+        xf_count = xf_offset & 0x7fffffff;
 
-            if (_xf_pending)
-            {
-                _xf_pending = false;
-                xf_count = I2S_BUFFER_SIZE;
-            }
-
-            _xf_active = true;
-            _xf_offset = ((xf_index ^ 1) << 31) | xf_count;
-
-            dma_setup_transfer(_i2sDmaDev, _i2sRxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                    (uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
-
-            dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
-
-            dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
-
-            dma_enable(_i2sDmaDev, _i2sRxDmaChannel);
-
-            spi_rx_dma_enable(_i2s_d); // function part of the core, don't need own one.
-
+        if (size > xf_count) {
+            size = xf_count;
         }
-    }
 
-    xf_offset = _xf_offset;
-    xf_index  = xf_offset >> 31;
-    xf_count  = xf_offset & 0x7fffffff;
-
-    if (size > xf_count) {
-        size = xf_count;
+        if (size) {
+            xf_count -= size;
+        }
     }
 
     if (size)
     {
-        xf_count -= size;
-
+        /*
+         * The shortened count is only published once the copy is done.  The DMA
+         * ISR will not load another transfer into a buffer that still holds
+         * unread data, so this buffer cannot be overwritten while it is copied
+         * out; publishing first would let a completing transfer re-arm the DMA
+         * onto the bytes still being read.
+         */
         memcpy(buffer, &(((uint8_t*)&_xf_data[xf_index][0])[xf_count]), size);
     }
 
-    _xf_offset = (xf_index << 31) | xf_count;
-
-    if (!_xf_active)
     {
-        xf_offset = _xf_offset;
-        xf_index  = xf_offset >> 31;
-        xf_count  = xf_offset & 0x7fffffff;
-
-        if (xf_count == 0)
-        {
-
-            if (_xf_pending)
-            {
-                _xf_pending = false;
-                xf_count = I2S_BUFFER_SIZE;
-            }
-
-            _xf_active = true;
-            _xf_offset = ((xf_index ^ 1) << 31) | xf_count;
-
-            spi_rx_dma_enable(_i2s_d);
-
-            dma_setup_transfer(_i2sDmaDev, _i2sRxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                    (uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
-
-            dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
-
-            dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
-
-            dma_enable(_i2sDmaDev, _i2sRxDmaChannel);
-        }
+        IrqLock lock;
+        _xf_offset = (xf_index << 31) | xf_count;
+        _rxArm();
     }
+
     return size;
 }
 
@@ -760,14 +749,7 @@ void I2SClass::flush()
 
 size_t I2SClass::availableForWrite()
 {
-    switch (_state) {
-    case I2S_STATE_READY:
-        i2s_dev_transmit(_i2s_d);
-        _state = I2S_STATE_TRANSMIT;
-        break;
-    case I2S_STATE_TRANSMIT:
-        break;
-    default:
+    if (!_enterDirection(true)) {
         return 0;
     }
 
@@ -854,14 +836,7 @@ size_t I2SClass::write(const void *buffer, size_t size)
 {
     uint32_t xf_offset, xf_index, xf_count;
 
-    switch (_state) {
-    case I2S_STATE_READY:
-        i2s_dev_transmit(_i2s_d);
-        _state = I2S_STATE_TRANSMIT;
-        break;
-    case I2S_STATE_TRANSMIT:
-        break;
-    default:
+    if (!_enterDirection(true)) {
         return 0;
     }
 
@@ -913,16 +888,7 @@ size_t I2SClass::write(const void *buffer, size_t size)
                 _xf_active = true;
                 _xf_offset = (xf_index ^ 1) << 31;
 
-                dma_setup_transfer(_i2sDmaDev, _i2sTxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                        (volatile uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE |  DMA_FROM_MEM | DMA_TRNS_CMPLT));
-
-                dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, I2S_BUFFER_SIZE/2);
-
-                dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, _eventCallback);
-
-                dma_enable(_i2sDmaDev, _i2sTxDmaChannel);
-
-                spi_tx_dma_enable(_i2s_d);
+                _dmaStartTx(xf_index);
             }
         }
     }
@@ -992,12 +958,7 @@ void I2SClass::EventCallback()
         {
             _xf_offset = ((xf_index ^ 1) << 31) | I2S_BUFFER_SIZE;
 
-            dma_setup_transfer(_i2sDmaDev, _i2sRxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                    (uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
-
-            dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
-
-            dma_enable(_i2sDmaDev, _i2sRxDmaChannel);
+            _dmaStartRx(xf_index);
         }
         else
             /*
@@ -1029,12 +990,7 @@ void I2SClass::EventCallback()
         {
             _xf_offset = (xf_index ^ 1) << 31;
 
-            dma_setup_transfer(_i2sDmaDev, _i2sTxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                    (volatile uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE |  DMA_FROM_MEM | DMA_TRNS_CMPLT));
-
-            dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, I2S_BUFFER_SIZE/2);
-
-            dma_enable(_i2sDmaDev, _i2sTxDmaChannel);
+            _dmaStartTx(xf_index);
         }
         else
             /*

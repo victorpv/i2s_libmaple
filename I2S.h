@@ -130,6 +130,17 @@
 		void (*_transmitCallback)(void) = NULL;
 		void (*_eventCallback)(void) = NULL;
 		
+		/*
+		 * Internal transfer plumbing.  Every one of these is a piece of the
+		 * double-buffer handshake that used to be copy-pasted into each Stream
+		 * method; sharing them keeps a single implementation of the DMA setup
+		 * and of the buffer index flip.
+		 */
+		bool _enterDirection(bool isTX);
+		void _dmaStartTx(uint32_t xf_index);
+		void _dmaStartRx(uint32_t xf_index);
+		void _rxArm();
+		
 		static void _i2s2EventCallback(void);
 #ifdef BOARD_HAVE_SPI3
 		static void _i2s3EventCallback(void);
