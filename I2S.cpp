@@ -357,6 +357,14 @@ bool I2SClass::start(bool isTX)
 
         dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, I2S_BUFFER_SIZE); //send both buffers continually in circular mode (using I2S_BUFFER_SIZE for number of int16 to send)
 
+        /*
+         * Clear this channel's ISR bits before arming the interrupt.  A flag left
+         * pending by a previous transfer would otherwise fire EventCallback() the
+         * moment the channel is enabled, which takes the "buffer not full" branch
+         * and tears down the transfer that was just started.
+         */
+        dma_clear_isr_bits(_i2sDmaDev, _i2sTxDmaChannel);
+
         dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, _eventCallback);
 
         dma_enable(_i2sDmaDev, _i2sTxDmaChannel);
@@ -382,6 +390,8 @@ bool I2SClass::start(bool isTX)
                 (uint16_t*)&_xf_data[0][0], DMA_SIZE_16BITS, (DMA_CIRC_MODE | DMA_MINC_MODE | DMA_HALF_TRNS | DMA_TRNS_CMPLT));
 
         dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE);
+
+        dma_clear_isr_bits(_i2sDmaDev, _i2sRxDmaChannel); // see the note above
 
         dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
 
