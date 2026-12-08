@@ -102,6 +102,7 @@ I2SClass::I2SClass(spi_dev *dev)
     _xf_pending = 0;
     _xf_offset = 0;
     _width = 0;
+    _sampleRate = 0;
     _circular = false;
 
     //_receiveCallback;
@@ -298,8 +299,9 @@ void I2SClass::end()
  */
 
 bool I2SClass::setSampleRate(long sampleRate, bool masterClock){
-    // Check to confirm the sampleRate is within range
-    if (sampleRate < 8000 || sampleRate > 96000) {
+    // Use the same limits as begin(), which are narrower than the old
+    // 8000..96000 check and no longer reject rates begin() would accept.
+    if (sampleRate < (long)MIN_SAMPLE_RATE || sampleRate > (long)MAX_SAMPLE_RATE) {
         return false;
     }
     if (_sampleRate == sampleRate) {
