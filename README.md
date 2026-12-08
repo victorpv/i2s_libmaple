@@ -587,6 +587,9 @@ per half at 44.1/48 kHz stereo, so it satisfies `I2S.attachBuffer()`. Hand the h
 DMA has just finished with to `setOutputBuffer()` from the I2S callback and the next
 `tick()` writes the next frame straight into it; `play()` puts the decoder back on its
 internal buffering, and `getSamples()` keeps working unchanged for the copying path.
+`mp3_test.ino` takes that path by default (`MP3_ZERO_COPY` at the top of the sketch;
+set it to 0 for the copying one) and counts halves that finished before they were
+refilled; a mono stream gets two frames per half, since one is only half of it.
 
 ---
 

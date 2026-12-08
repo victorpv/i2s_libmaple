@@ -71,6 +71,11 @@ public:
 	int16_t *sampleBuffer();
 	uint16_t sampleBufferBytes();
 	/*
+	 * 1 or 2, from the frame header; valid once playback has started (after the
+	 * first tick() following play()).
+	 */
+	uint8_t channelCount();
+	/*
 	 * Decode the next frame into dst instead of the internal half, so the caller
 	 * can point the decoder at the memory the I2S DMA is about to read from.
 	 * Consumed by the next tick(); NULL returns to internal buffering. A single
