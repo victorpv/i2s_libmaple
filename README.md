@@ -480,6 +480,10 @@ a buffer has been attached.
 | `sampleBufferBytes()` | Size of that block (both frames) | — | `uint16_t` |
 | `setOutputBuffer(dst)` | Decode the next frame into `dst` instead of the internal buffer | `int16_t*`, or `NULL` to go back | — |
 
+Each object owns its decoder and its buffers, so two objects can decode two
+streams at the same time. One object is about 36 KB: declare it globally, never
+inside a function.
+
 ### Callbacks
 
 ```cpp

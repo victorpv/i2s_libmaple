@@ -14,25 +14,12 @@ static void MP3_Handler();
 
 #endif
 
-volatile bool activeOutbuf;
-Adafruit_MP3_outbuf outbufs[2];
 /*
- * The decoded PCM, as one contiguous block: outSamples[0] is immediately
- * followed by outSamples[1], with no counter in between, so the pair can be
- * handed to I2SClass::attachBuffer() and played without a copy. One array is
- * exactly one MPEG frame at 44.1/48 kHz stereo (2 granules * 576 samples * 2
- * channels * 2 bytes); align it so the DMA and the 32-bit copies in getSamples()
- * are happy.
+ * The object whose play() or resume() started the playback timer, so the
+ * interrupt can reach that object's buffers. The platforms that install this
+ * timer can run one object at a time, so one pointer is enough.
  */
-__attribute__ ((aligned (4))) int16_t outSamples[2][OUTBUF_SIZE];
-volatile int16_t *outptr;
-/* Set by setOutputBuffer(): decode the next frame there instead of outSamples. */
-static int16_t *nextFrame;
-static void (*sampleReadyCallback)(int16_t, int16_t);
-
-static void (*changeRateCallback)(uint32_t);
-
-volatile uint8_t channels;
+static Adafruit_MP3 *timerOwner;
 
 /**
  *****************************************************************************************
@@ -152,7 +139,7 @@ static inline void acknowledgeInterrupt()
 #endif
 }
 
-static inline void updateTimerFreq(uint32_t freq)
+void Adafruit_MP3::updateTimerFreq(uint32_t freq)
 {
 	/*
 	 * The owner of the audio clock is told about a rate change on every
@@ -197,7 +184,7 @@ bool Adafruit_MP3::begin()
 	configureTimer();
 #endif
 
-	if ((hMP3Decoder = MP3InitDecoder()) == 0)
+	if ((hMP3Decoder = MP3InitDecoder(&decoderState)) == 0)
 	{
 		return false;
 	}
@@ -338,6 +325,7 @@ void Adafruit_MP3::play()
 {
 	bytesLeft = 0;
 	activeOutbuf = 0;
+	outptr = &outSamples[0][0];
 	readPtr = inBuf;
 	writePtr = inBuf;
 	nextFrame = NULL;
@@ -392,6 +380,7 @@ void Adafruit_MP3::play()
             }
         }
 	//start the playback timer
+timerOwner = this;
 	enableTimer();
 #if defined(__STM32F1__)
 
@@ -431,6 +420,7 @@ void Adafruit_MP3::pause()
  ****************************************************************************************/
 void Adafruit_MP3::resume()
 {
+	timerOwner = this;
 	enableTimer();
 }
 
@@ -632,6 +622,28 @@ void Adafruit_MP3::getSamples(volatile int16_t * dst ,volatile uint16_t num)
 
 /**
  *****************************************************************************************
+ *  @brief      The body of the playback timer interrupt: hand one sample pair to
+ *				setSampleReadyCallback(), if one is set.
+ *
+ *  @return     none
+ ****************************************************************************************/
+void Adafruit_MP3::timerInterrupt()
+{
+	if(outbufs[activeOutbuf].count >= channels && sampleReadyCallback != NULL){
+		//it's sample time!
+		if(channels == 1)
+			sampleReadyCallback(*outptr, 0);
+		else
+			sampleReadyCallback(*outptr, *(outptr + 1));
+		
+		//increment the read position and decrement the remaining sample count
+		outptr += channels;
+		outbufs[activeOutbuf].count -= channels;
+	}
+}
+
+/**
+ *****************************************************************************************
  *  @brief      The IRQ function that gets called whenever the playback timer fires.
  *
  *  @return     none
@@ -642,20 +654,9 @@ extern "C" {
 void MP3_Handler()
 {
 	//disableTimer();
-	
-	if(outbufs[activeOutbuf].count >= channels){
-		//it's sample time!
-		if(sampleReadyCallback != NULL){
-			if(channels == 1)
-				sampleReadyCallback(*outptr, 0);
-			else
-				sampleReadyCallback(*outptr, *(outptr + 1));
-			
-			//increment the read position and decrement the remaining sample count
-			outptr += channels;
-			outbufs[activeOutbuf].count -= channels;
-		}
-	}
+
+	if(timerOwner != NULL)
+		timerOwner->timerInterrupt();
 		
 	//enableTimer();
 

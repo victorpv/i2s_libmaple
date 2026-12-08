@@ -101,7 +101,7 @@ typedef struct _SFBandTable {
 } SFBandTable;
 
 /* decoder functions which must be implemented for each platform */
-MP3DecInfo *AllocateBuffers(void);
+MP3DecInfo *AllocateBuffers(void *state);
 void FreeBuffers(MP3DecInfo *mp3DecInfo);
 int CheckPadBit(MP3DecInfo *mp3DecInfo);
 int UnpackFrameHeader(MP3DecInfo *mp3DecInfo, unsigned char *buf);

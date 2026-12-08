@@ -46,6 +46,7 @@
  **************************************************************************************/
 
 #include "coder.h"
+#include "mp3state.h"	/* MP3DecoderState: the whole decoder state, as one block */
 #include <string.h>
 
 #ifndef _WIN32
@@ -100,97 +101,30 @@ static void ClearBuffer(void *buf, int nBytes)
  * Notes:       if one or more mallocs fail, function frees any buffers already
  *                allocated before returning
  **************************************************************************************/
-MP3DecInfo *AllocateBuffers(void)
+MP3DecInfo *AllocateBuffers(void *state)
 {
+	MP3DecoderState *s = (MP3DecoderState *)state;
 	MP3DecInfo *mp3DecInfo;
+
+	if (!s)
+		return 0;
+
 	/*
-	FrameHeader *fh;
-	SideInfo *si;
-	ScaleFactorInfo *sfi;
-	HuffmanInfo *hi;
-	DequantInfo *di;
-	IMDCTInfo *mi;
-	SubbandInfo *sbi;
-	*/
-	
-	// Buffers:
-	static char s_mp3DecInfo[sizeof(MP3DecInfo)];
-	static char fh[sizeof(FrameHeader)];
-	static char si[sizeof(SideInfo)];
-	static char sfi[sizeof(ScaleFactorInfo)];
-	static char hi[sizeof(HuffmanInfo)];
-	static char di[sizeof(DequantInfo)];
-	static char mi[sizeof(IMDCTInfo)];
-	static char sbi[sizeof(SubbandInfo)];
+	 * The decoder state is one block owned by the caller (see mp3state.h), not
+	 * a static array, so each decoder gets its own. Clearing the whole block
+	 * covers MP3DecInfo and every sub-struct: the DSP primitives assume zeroed
+	 * state on first use.
+	 */
+	ClearBuffer(s, sizeof(MP3DecoderState));
+	mp3DecInfo = &s->info;
 
-	//mp3DecInfo = (MP3DecInfo *)malloc(sizeof(MP3DecInfo));
-	mp3DecInfo = (MP3DecInfo *)s_mp3DecInfo;
-	if (!mp3DecInfo)
-	{
-#ifndef _WIN32
-#ifdef DEMO_HELIX_FOOTPRINT
-	  sprintf(COPY_DEBUG_BUFFER,"mp3DecInfo size: %d\n", (int)sizeof(MP3DecInfo));
-    DV_DEBUG_USART_Trace( COPY_DEBUG_BUFFER );
-#endif
-#endif
-		return 0;
-	}
-	ClearBuffer(mp3DecInfo, sizeof(MP3DecInfo));
-	
-	/* Switched to static allocations.
-	hi =  (HuffmanInfo *)     malloc(sizeof(HuffmanInfo));
-	sbi = (SubbandInfo *)     malloc(sizeof(SubbandInfo));
-	mi =  (IMDCTInfo *)       malloc(sizeof(IMDCTInfo));
-	di =  (DequantInfo *)     malloc(sizeof(DequantInfo));
-	si =  (SideInfo *)        malloc(sizeof(SideInfo));
-	sfi = (ScaleFactorInfo *) malloc(sizeof(ScaleFactorInfo));
-	fh =  (FrameHeader *)     malloc(sizeof(FrameHeader));
-	*/
-
-	mp3DecInfo->FrameHeaderPS =     (void *)fh;
-	mp3DecInfo->SideInfoPS =        (void *)si;
-	mp3DecInfo->ScaleFactorInfoPS = (void *)sfi;
-	mp3DecInfo->HuffmanInfoPS =     (void *)hi;
-	mp3DecInfo->DequantInfoPS =     (void *)di;
-	mp3DecInfo->IMDCTInfoPS =       (void *)mi;
-	mp3DecInfo->SubbandInfoPS =     (void *)sbi;
-
-	/* Removed; static allocation guarantees success.
-	if (!fh || !si || !sfi || !hi || !di || !mi || !sbi) {
-#ifndef _WIN32
-#ifdef DEMO_HELIX_FOOTPRINT
-    sprintf(COPY_DEBUG_BUFFER,"mp3DecInfo:%d[%d] | fh:%d[%d] | si:%d[%d] \
-      | sfi:%d[%d] | hi:%d[%d] | di:%d[%d] | mi:%d[%d] | sbi:%d[%d]\n", 
-      (int)mp3DecInfo, (int)sizeof(MP3DecInfo), (int)fh, (int)sizeof(FrameHeader), 
-      (int)si, (int)sizeof(SideInfo), (int)sfi, (int)sizeof(ScaleFactorInfo), 
-      (int)hi, (int)sizeof(HuffmanInfo), (int)di, (int)sizeof(DequantInfo), 
-      (int)mi, (int)sizeof(IMDCTInfo), (int)sbi, (int)sizeof(SubbandInfo) );
-    DV_DEBUG_USART_Trace( COPY_DEBUG_BUFFER );
-#endif
-#endif
-		FreeBuffers(mp3DecInfo);	// safe to call - only frees memory that was successfully allocated
-		return 0;
-	}
-*/
-	
-#ifndef _WIN32
-#ifdef DEMO_HELIX_FOOTPRINT
-	sprintf(COPY_DEBUG_BUFFER, "Total decoder malloc size: %d\n", 
-					(int)(sizeof(MP3DecInfo) + sizeof(FrameHeader) + sizeof(SideInfo) 
-					+ sizeof(ScaleFactorInfo) + sizeof(HuffmanInfo) + sizeof(DequantInfo)
-					+ sizeof(IMDCTInfo) + sizeof(SubbandInfo)));
-	DV_DEBUG_USART_Trace( COPY_DEBUG_BUFFER );
-#endif
-#endif
-
-	/* important to do this - DSP primitives assume a bunch of state variables are 0 on first use */
-	ClearBuffer(fh,  sizeof(FrameHeader));
-	ClearBuffer(si,  sizeof(SideInfo));
-	ClearBuffer(sfi, sizeof(ScaleFactorInfo));
-	ClearBuffer(hi,  sizeof(HuffmanInfo));
-	ClearBuffer(di,  sizeof(DequantInfo));
-	ClearBuffer(mi,  sizeof(IMDCTInfo));
-	ClearBuffer(sbi, sizeof(SubbandInfo));
+	mp3DecInfo->FrameHeaderPS =     (void *)&s->fh;
+	mp3DecInfo->SideInfoPS =        (void *)&s->si;
+	mp3DecInfo->ScaleFactorInfoPS = (void *)&s->sfi;
+	mp3DecInfo->HuffmanInfoPS =     (void *)&s->hi;
+	mp3DecInfo->DequantInfoPS =     (void *)&s->di;
+	mp3DecInfo->IMDCTInfoPS =       (void *)&s->mi;
+	mp3DecInfo->SubbandInfoPS =     (void *)&s->sbi;
 
 	return mp3DecInfo;
 }

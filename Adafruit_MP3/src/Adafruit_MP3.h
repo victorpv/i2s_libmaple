@@ -9,6 +9,7 @@
 
 #include "math.h"
 #include "mp3dec.h"
+#include "mp3state.h"	/* the decoder's memory, one block per object */
 
 //TODO: decide on a reasonable buffer size
 #if defined(NRF52)
@@ -68,12 +69,23 @@ struct Adafruit_MP3_outbuf {
  * setOutputBuffer() from loop(). Mp3ZeroCopy in mp3_zero_copy.h does the
  * handshake for you.
  *
- * The decoder state and the output buffer are static, so play one file at a
- * time and use one instance.
+ * Each object owns its decoder and its output buffer, so two objects do not
+ * share state. That is about 36 KB per object: declare it globally, never on
+ * the stack. Only one object at a time can drive this file's playback timer.
  */
 class Adafruit_MP3 {
 public:
-	Adafruit_MP3() : hMP3Decoder() { inbufend = (inBuf + INBUF_SIZE); }
+	Adafruit_MP3() : hMP3Decoder() {
+		inbufend = (inBuf + INBUF_SIZE);
+		activeOutbuf = 0;
+		outptr = &outSamples[0][0];
+		nextFrame = NULL;
+		sampleReadyCallback = NULL;
+		changeRateCallback = NULL;
+		channels = 0;
+		outbufs[0].count = 0;
+		outbufs[1].count = 0;
+	}
 	~Adafruit_MP3() { MP3FreeDecoder(hMP3Decoder); };
 	bool begin();
 	void setBufferCallback(int (*fun_ptr)(uint8_t *, int));
@@ -135,6 +147,11 @@ public:
 	void resume();
 	
 	int tick();
+	/*
+	 * Internal: the body of the playback timer interrupt. MP3_Handler() calls it
+	 * for the object that last called play() or resume(). Do not call it.
+	 */
+	void timerInterrupt();
 
 #if defined(__MK66FX1M0__) || defined(__MK20DX256__) // teensy 3.6
 	static IntervalTimer _MP3Timer;
@@ -146,6 +163,11 @@ private:
 	Tc *_tc;
 #endif
 	HMP3Decoder hMP3Decoder;
+	/*
+	 * About 24 KB: the decoder state for this object only, so two objects can
+	 * decode independently. This is why an Adafruit_MP3 must not be a local.
+	 */
+	MP3DecoderState decoderState;
 	
 	volatile int bytesLeft;
 	int32_t sampRate = MP3_SAMPLE_RATE_DEFAULT;
@@ -164,8 +186,23 @@ private:
 	bool playing = false;
 	
 	int (*bufferCallback)(uint8_t *, int);
+	void updateTimerFreq(uint32_t freq);
 	int findID3Offset(uint8_t *readPtr);
-	
+
+	/*
+	 * Output side, one set per object. outSamples stays one contiguous block,
+	 * 4-byte aligned, so a DMA can play it as it is (see sampleBuffer()) and
+	 * the 32-bit copies in getSamples() stay aligned.
+	 */
+	Adafruit_MP3_outbuf outbufs[2];
+	volatile int activeOutbuf;
+	volatile int16_t *outptr;
+	int16_t *nextFrame;
+	void (*sampleReadyCallback)(int16_t, int16_t);
+	void (*changeRateCallback)(uint32_t);
+	uint8_t channels;
+	__attribute__ ((aligned (4))) int16_t outSamples[2][OUTBUF_SIZE];
+
 };
 
 #endif
