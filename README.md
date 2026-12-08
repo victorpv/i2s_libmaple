@@ -524,14 +524,25 @@ Supported rates: **8, 11.025, 16, 22.05, 32, 44.1, 48 kHz**
 | `pause(pause)` | Pause/resume | `true`=pause | `bool` |
 | `setSampleRate(rate, mclk)` | Change sample rate | `rate` Hz, `mclk` enable | `bool` |
 | `end()` | Deinit peripheral | — | — |
-| `bufferPtr()` | Get DMA buffer address | — | `void*` |
+| `bufferPtr()` | Get DMA buffer address (the active buffer) | — | `void*` |
 | `bufferSize()` | Get buffer size (bytes) | — | `uint16_t` |
+| `halfBufferSize()` | Get the size of one of the two buffers (bytes) | — | `uint16_t` |
+| `attachBuffer(buf, bytes)` | Use a caller-owned double buffer instead of the internal one | `void*` (4-byte aligned), total `bytes` (both halves) | `bool` |
+| `useInternalBuffer()` | Go back to the built-in buffer | — | `bool` |
 | `onTransmit(cb)` | Set TX callback | `void(*)(void)` | — |
 | `onReceive(cb)` | Set RX callback | `void(*)(void)` | — |
 | `write(data, size)` | Write to TX buffer | `const void*`, `size_t` | `size_t` |
 | `read(buf, size)` | Read from RX buffer | `void*`, `size_t` | `int` |
 | `available()` | RX bytes available | — | `int` |
 | `availableForWrite()` | TX buffer space | — | `size_t` |
+
+`attachBuffer()` hands the driver memory it should DMA from, so an application can
+play straight out of its own buffer (the MP3 example's decoded output, for instance)
+instead of copying into the built-in one. The buffer must be 4-byte aligned, `bytes`
+covers both halves, and it may only be attached while no transfer is in flight.
+Building the library with `-DI2S_BUFFER_SIZE=0` removes the built-in buffer entirely,
+for applications that always attach their own; `start()` then returns `false` until
+a buffer has been attached.
 
 ### Adafruit_MP3 (Adafruit_MP3.h)
 
