@@ -169,7 +169,7 @@ This project implements a standalone MP3 player on STM32F1 series microcontrolle
 
 | Library | Version | Source | Purpose |
 |---------|---------|--------|---------|
-| **stm32duino / libmaple core** | Latest | [GitHub](https://github.com/stm32duino/Arduino_Core_STM32) | STM32F1 Arduino core |
+| **Arduino_STM32 (libmaple core)** | Latest | [GitHub](https://github.com/rogerclarkmelbourne/Arduino_STM32) | STM32F1 Arduino core. **Not** ST's `Arduino_Core_STM32` |
 | **Adafruit_MP3** | Included | `./Adafruit_MP3` | Integer MP3 decoder |
 | **I2S Driver** | Included | `./I2S.h` / `./I2S.cpp` | STM32F1 I2S peripheral driver |
 | **SdioF1 / SdFat** | 2.x | [GitHub](https://github.com/greiman/SdFat) | SDIO SD card driver |
@@ -189,15 +189,22 @@ This project implements a standalone MP3 player on STM32F1 series microcontrolle
 
 ### Arduino IDE
 
-#### 1. Install STM32duino Core
+#### 1. Install the libmaple-based core (Arduino_STM32)
 
-1. Open **File → Preferences**
-2. Add to **Additional Boards Manager URLs**:
-   ```
-   https://github.com/stm32duino/BoardManagerFiles/raw/main/STM32/package_stm_index.json
-   ```
-3. Open **Tools → Board → Boards Manager**
-4. Search "STM32" and install **STM32 MCU based boards** (by STMicroelectronics)
+This library targets Roger Clark's `Arduino_STM32` core, which is derived from
+LeafLabs libmaple and talks to the SPI/I2S registers directly. It does **not**
+build against ST's `Arduino_Core_STM32` (the HAL/LL core), whose SPI/I2S API and
+DMA model are different.
+
+1. Install the **Arduino IDE 1.8.x** (the core targets 1.8.x; 2.x is not supported
+   by upstream).
+2. In **Tools → Boards Manager**, install **Arduino SAM boards (Cortex-M3)** —
+   this is what supplies the `arm-none-eabi-g++` toolchain.
+3. Download or clone `rogerclarkmelbourne/Arduino_STM32` and place the checkout at
+   `Arduino/hardware/Arduino_STM32` (Linux/macOS: `~/Arduino/hardware/`, Windows:
+   `Documents\Arduino\hardware\`).
+4. Restart the IDE. The boards then appear under
+   **Tools → Board → STM32 Boards (STM32duino.com)**.
 
 #### 2. Install Library Dependencies
 
@@ -821,6 +828,29 @@ void i2sCallback() {
 - **EEVBlog Forum**: https://www.eevblog.com/forum/microcontrollers/
 
 ---
+
+---
+
+## Known limitations (as of the current review)
+
+- `_xf_offset` packs the active buffer index (bit 31) and a byte count (bits
+  0-30) and is read-modify-written by both the DMA ISR and the `available()` /
+  `peek()` / `read()` / `write()` / `availableForWrite()` paths. Each of those RMW
+  sequences is now wrapped in a PRIMASK save/restore guard, so an interrupt
+  landing mid-update can no longer lose the update, and restoring PRIMASK (rather
+  than blindly enabling interrupts) preserves a caller's own critical section.
+  Byte copies are deliberately kept outside the guard so a 1152-byte `memcpy`
+  never runs with interrupts masked.
+- Calling `setSampleRate()` from inside the transmit callback (which
+  `rateCallback` in `mp3_test.ino` does) reconfigures I2SCFGR/I2SPR while DMA is
+  running, which can glitch or briefly stall playback. Prefer deferring the rate
+  change to `loop()`.
+- `I2S_BUFFER_SIZE` is a compile-time constant (default 1152 bytes, i.e. 2 x 576).
+  `setSampleRate()` accepts 8 kHz-192 kHz but the F1 I2S clock divider cannot
+  actually reach the top of that range at 72 MHz.
+- Compile gate: `ci/syntax-check.sh` compiles `I2S.cpp` against a pinned core for
+  every variant/density combination. It uses `arm-none-eabi-g++` when available
+  and falls back to a host `-fsyntax-only` check otherwise.
 
 ## 📄 License
 
