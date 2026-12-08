@@ -69,7 +69,14 @@
 #
 #elif defined(__MK66FX1M0__) || defined(__MK20DX256__)
 #
-#elif defined(__STM32F1__)
+/*
+ * Any other GCC target with a word-wide multiplier. assembly.h carries the
+ * inline assembly for these: smull/smlal on ARM, plain 64-bit multiply
+ * elsewhere, so a generic Cortex-M or a host build needs no new entries here.
+ */
+#elif defined(__GNUC__) && (defined(__arm__) || defined(__arm) || \
+                            defined(__i386__) || defined(__amd64__) || \
+                            defined(__x86_64__))
 #
 #else
 #error No platform defined. See valid options in mp3dec.h

@@ -30,9 +30,7 @@ volatile int16_t *outptr;
 static int16_t *nextFrame;
 static void (*sampleReadyCallback)(int16_t, int16_t);
 
-#if defined (__STM32F1__)
 static void (*changeRateCallback)(uint32_t);
-#endif
 
 volatile uint8_t channels;
 
@@ -156,9 +154,13 @@ static inline void acknowledgeInterrupt()
 
 static inline void updateTimerFreq(uint32_t freq)
 {
-#if defined(__STM32F1__)
-    changeRateCallback( freq );
-#endif
+	/*
+	 * The owner of the audio clock is told about a rate change on every
+	 * platform, not only on the ones whose timer this file drives.
+	 */
+	if (changeRateCallback != NULL) {
+		changeRateCallback(freq);
+	}
 
 	disableTimer();
 
@@ -182,7 +184,7 @@ static inline void updateTimerFreq(uint32_t freq)
  *****************************************************************************************
  *  @brief      Begin the mp3 player. This initializes the playback timer and necessary interrupts.
  *
- *  @return     none
+ *  @return     true if the decoder was allocated
  ****************************************************************************************/
 bool Adafruit_MP3::begin()
 {	
@@ -234,9 +236,7 @@ void Adafruit_MP3::setSampleReadyCallback(void (*fun_ptr)(int16_t, int16_t)) { s
 
 
 
-#if defined (__STM32F1__)
 void Adafruit_MP3::setChangeRateCallback(void (*fun_ptr)(uint32_t)) { changeRateCallback = fun_ptr; }
-#endif
 
 /**
  *****************************************************************************************
@@ -270,6 +270,45 @@ uint16_t Adafruit_MP3::sampleBufferBytes()
 uint8_t Adafruit_MP3::channelCount()
 {
 	return channels;
+}
+
+/**
+ *****************************************************************************************
+ *  @brief      Samples per channel in the frame just decoded.
+ *
+ *  @return     number of samples per channel
+ ****************************************************************************************/
+uint16_t Adafruit_MP3::frameSamples()
+{
+	return frameLen;
+}
+
+/**
+ *****************************************************************************************
+ *  @brief      Sample rate of the stream, from the last frame header.
+ *
+ *  @return     sample rate in Hz
+ ****************************************************************************************/
+uint32_t Adafruit_MP3::sampleRate()
+{
+	return (uint32_t)sampRate;
+}
+
+/**
+ *****************************************************************************************
+ *  @brief      Decode one frame into dst, for a caller that owns its output
+ *				memory. The input buffer is refilled through the buffer callback when
+ *				it runs low, exactly as in tick().
+ *
+ *	@param		dst OUTBUF_SIZE samples, 4-byte aligned
+ *
+ *  @return     0 when a frame was written, 1 while the first frame header is
+ *				still being looked for, or a negative ERR_MP3_* code
+ ****************************************************************************************/
+int Adafruit_MP3::decodeFrame(int16_t *dst)
+{
+	nextFrame = dst;
+	return tick();
 }
 
 /**
@@ -374,6 +413,17 @@ void Adafruit_MP3::stop()
 
 /**
  *****************************************************************************************
+ *  @brief      Pause playback. Same as stop(); this is the name Adafruit_MP3 uses.
+ *
+ *  @return     none
+ ****************************************************************************************/
+void Adafruit_MP3::pause()
+{
+	stop();
+}
+
+/**
+ *****************************************************************************************
  *  @brief      Resume playback. This function re-enables the playback timer. If you are
  *				starting playback of a new file, use Adafruit_MP3::play instead
  *
@@ -386,36 +436,14 @@ void Adafruit_MP3::resume()
 
 /**
  *****************************************************************************************
- *  @brief      Get the number of bytes until the end of the ID3 tag.
- *
- *	@param		readPtr current read pointer
- *
- *  @return     none
- ****************************************************************************************/
-int Adafruit_MP3::findID3Offset(uint8_t *readPtr)
-{
-	char header[10];
-	memcpy(header, readPtr, 10);
-	//http://id3.org/id3v2.3.0#ID3v2_header
-	if(header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33 && header[3] < 0xFF){
-		//this is a tag
-		uint32_t sz = ((uint32_t)header[6] << 23) | ((uint32_t)header[7] << 15) | ((uint32_t)header[8] << 7) | header[9];
-		return sz;
-	}
-	else{
-		//this is not a tag
-		return 0;
-	}
-}
-
-/**
- *****************************************************************************************
  *  @brief      The main loop of the mp3 player. This function should be called as fast as
  *				possible in the loop() function of your sketch. This checks to see if the
  *				buffers need to be filled, and calls the buffer callback function if necessary.
  *				It also calls the functions to decode another frame of mp3 data.
  *
- *  @return     none
+ *  @return     0 when nothing had to be done or a frame was decoded, 1 while the
+ *				first frame header is still being looked for, or a negative
+ *				ERR_MP3_* code from the decoder
  ****************************************************************************************/
 int Adafruit_MP3::tick(){
 	noInterrupts();
@@ -469,17 +497,19 @@ int Adafruit_MP3::tick(){
 				bytesLeft -= offset;
 			}
 			
-			err = MP3GetNextFrameInfo(hMP3Decoder, &frameInfo, (unsigned char *)readPtr);
-			if(err != ERR_MP3_INVALID_FRAMEHEADER){
-				if(frameInfo.samprate != sampRate)
-				{
-				    sampRate = frameInfo.samprate;
-					updateTimerFreq(sampRate);
+							err = MP3GetNextFrameInfo(hMP3Decoder, &frameInfo, (unsigned char *)readPtr);
+				if(err != ERR_MP3_INVALID_FRAMEHEADER){
+				    if(frameInfo.samprate != sampRate)
+				    {
+				        sampRate = frameInfo.samprate;
+						updateTimerFreq(sampRate);
 
+				    }
+					playing = true;
+					channels = frameInfo.nChans;
+					if(frameInfo.nChans != 0)
+						frameLen = (uint16_t)(frameInfo.outputSamps / frameInfo.nChans);
 				}
-				playing = true;
-				channels = frameInfo.nChans;
-			}
 			return 1;
 		}
 		
@@ -501,6 +531,7 @@ int Adafruit_MP3::tick(){
 
 			err = MP3Decode(hMP3Decoder, &readPtr, (int*) &bytesLeft, dst, 0);
 			MP3DecInfo *mp3DecInfo = (MP3DecInfo *)hMP3Decoder;
+			frameLen = (uint16_t)(mp3DecInfo->nGrans * mp3DecInfo->nGranSamps);
 			if(!direct)
 				outbufs[!activeOutbuf].count += mp3DecInfo->nGrans * mp3DecInfo->nGranSamps * mp3DecInfo->nChans;
 
@@ -522,11 +553,15 @@ int Adafruit_MP3::tick(){
 
 /**
  *****************************************************************************************
- *  @brief      The IRQ function that gets called whenever the playback timer fires.
+ *  @brief      Copy ready samples into dst, up to num. For a driver that fills
+ *				its own DMA buffer; call it from the transfer interrupt. It copies
+ *				nothing when no samples are ready, so a late call underruns quietly.
+ *
+ *	@param		dst  where to copy the samples
+ *	@param		num  how many samples to copy at most
  *
  *  @return     none
  ****************************************************************************************/
-#if defined(__STM32F1__)
 void Adafruit_MP3::getSamples(volatile int16_t * dst ,volatile uint16_t num)
 {
     //rewrite this to use a single circular buffer as output from mp3 decoder.
@@ -566,8 +601,13 @@ void Adafruit_MP3::getSamples(volatile int16_t * dst ,volatile uint16_t num)
         outbufs[activeOutbuf].count -= num;
     }
 }
-#endif
 
+/**
+ *****************************************************************************************
+ *  @brief      The IRQ function that gets called whenever the playback timer fires.
+ *
+ *  @return     none
+ ****************************************************************************************/
 #if defined(NRF52)
 extern "C" {
 #endif

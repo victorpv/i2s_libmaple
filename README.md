@@ -556,7 +556,11 @@ a buffer has been attached.
 | `setBufferCallback(cb)` | Set data feed callback | `int(*)(uint8_t*,int)` | — |
 | `setSampleReadyCallback(cb)` | Set PCM output callback | `void(*)(int16_t,int16_t)` | — |
 | `setChangeRateCallback(cb)` | Set rate change callback | `void(*)(uint32_t)` | — |
-| `getSamples(buf, count)` | **STM32F1 only** Direct DMA fill | `volatile int16_t*`, `uint16_t` | — |
+| `pause()` | Same as `stop()` (the name Adafruit_MP3 uses) | — | — |
+| `getSamples(buf, count)` | Copy ready samples into your own buffer, for a driver that fills a DMA buffer | `volatile int16_t*`, `uint16_t` | — |
+| `frameSamples()` | Samples per channel in the frame just decoded (1152 MPEG-1, 576 MPEG-2/2.5) | — | `uint16_t` |
+| `sampleRate()` | Sample rate from the last frame header | — | `uint32_t` |
+| `decodeFrame(dst)` | Decode one frame into `dst`; the whole decoder for a project that owns its output memory | `int16_t*` | `int` (0 ok, 1 still syncing, negative `ERR_MP3_*`) |
 | `sampleBuffer()` | The two decoded frames as one contiguous, 4-byte aligned block | — | `int16_t*` |
 | `sampleBufferBytes()` | Size of that block (both frames) | — | `uint16_t` |
 | `setOutputBuffer(dst)` | Decode the next frame into `dst` instead of the internal buffer | `int16_t*`, or `NULL` to go back | — |
