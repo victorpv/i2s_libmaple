@@ -164,6 +164,7 @@ private:
 	bool playing = false;
 	
 	int (*bufferCallback)(uint8_t *, int);
+	int findID3Offset(uint8_t *readPtr);
 	
 };
 

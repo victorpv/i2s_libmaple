@@ -434,6 +434,34 @@ void Adafruit_MP3::resume()
 	enableTimer();
 }
 
+/*
+ * Kept as it was, even though play() has its own inline ID3 skip. It comes
+ * from the Helix original, and the two skip distances are not the same.
+ */
+/**
+ *****************************************************************************************
+ *  @brief      Get the number of bytes until the end of the ID3 tag.
+ *
+ *	@param		readPtr current read pointer
+ *
+ *  @return     none
+ ****************************************************************************************/
+int Adafruit_MP3::findID3Offset(uint8_t *readPtr)
+{
+	char header[10];
+	memcpy(header, readPtr, 10);
+	//http://id3.org/id3v2.3.0#ID3v2_header
+	if(header[0] == 0x49 && header[1] == 0x44 && header[2] == 0x33 && header[3] < 0xFF){
+		//this is a tag
+		uint32_t sz = ((uint32_t)header[6] << 23) | ((uint32_t)header[7] << 15) | ((uint32_t)header[8] << 7) | header[9];
+		return sz;
+	}
+	else{
+		//this is not a tag
+		return 0;
+	}
+}
+
 /**
  *****************************************************************************************
  *  @brief      The main loop of the mp3 player. This function should be called as fast as
