@@ -104,6 +104,11 @@
 		 * must stay alive and reserved for the driver until stop()/end().
 		 * Only valid while no transfer is in flight.
 		 */
+		/*
+		 * begin() latches nothing about the buffer: every size and address is read
+		 * when start() programs the DMA, so attaching after begin() and before
+		 * start() is the normal order (that is what mp3_test.ino does).
+		 */
 		bool attachBuffer(void *buffer, uint16_t bytes);
 		bool useInternalBuffer();
 		inline void circularMode(const bool &circular){_circular = circular;};
