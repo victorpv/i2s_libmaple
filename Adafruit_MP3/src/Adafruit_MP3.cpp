@@ -262,6 +262,18 @@ uint16_t Adafruit_MP3::sampleBufferBytes()
 
 /**
  *****************************************************************************************
+ *  @brief      Channel count of the frame being played: 1 (mono) or 2 (stereo).
+ *				Meaningful once playback has started.
+ *
+ *  @return     number of channels
+ ****************************************************************************************/
+uint8_t Adafruit_MP3::channelCount()
+{
+	return channels;
+}
+
+/**
+ *****************************************************************************************
  *  @brief      Ask the next tick() to decode into dst instead of the internal
  *				buffer, so the caller can play that memory directly with the I2S DMA.
  *				Consumed by one tick(); NULL goes back to internal buffering.
@@ -325,7 +337,7 @@ void Adafruit_MP3::play()
 
             if(bufferCallback != NULL){
                     while (id3_size){
-                        int bytesToRead = min(id3_size,inbufend - writePtr);
+                        				int bytesToRead = min(id3_size, (int)(inbufend - writePtr));
                         id3_size -= bufferCallback(writePtr, bytesToRead);
                         writePtr = inBuf;
                         bytesLeft = 0;
@@ -526,7 +538,7 @@ void Adafruit_MP3::getSamples(volatile int16_t * dst ,volatile uint16_t num)
         //Serial.print(num,DEC);
         //Serial.print(" bytes :");
         //uint32_t start_time = micros();
-        if ( ((uint32_t)dst & 3) || ((uint32_t)outptr & 3) ){
+        if ( ((uintptr_t)dst & 3) || ((uintptr_t)outptr & 3) ){
             volatile int16_t * outptr_ = outptr;
             register uint16_t i = num/8;
             while ( i-- ) { // do 8 uint16_t copies, is much faster than single byte copy
