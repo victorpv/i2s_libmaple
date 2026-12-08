@@ -212,18 +212,28 @@ DMA model are different.
 
 ```bash
 # Clone this repository
-git clone https://github.com/your-repo/stm32f1-mp3-player.git
-cd stm32f1-mp3-player
+git clone https://github.com/victorpv/i2s_libmaple.git
+cd i2s_libmaple
 
-# Copy libraries to Arduino libraries folder
+# The repository holds two libraries: the I2S driver (sources in the repository
+# root) and the decoder (Adafruit_MP3/). Each one needs its own folder directly
+# under the Arduino libraries folder - the IDE does not compile a library that
+# sits inside another one.
+
 # Linux/macOS:
+mkdir -p ~/Arduino/libraries/i2s_libmaple
+cp I2S.cpp I2S.h library.properties ~/Arduino/libraries/i2s_libmaple/
 cp -r Adafruit_MP3 ~/Arduino/libraries/
-cp -r I2S ~/Arduino/libraries/
 
 # Windows:
-xcopy Adafruit_MP3 %USERPROFILE%\Documents\Arduino\libraries\ /E /I
-xcopy I2S %USERPROFILE%\Documents\Arduino\libraries\ /E /I
+mkdir "%USERPROFILE%\Documents\Arduino\libraries\i2s_libmaple"
+copy I2S.cpp I2S.h library.properties "%USERPROFILE%\Documents\Arduino\libraries\i2s_libmaple\"
+xcopy Adafruit_MP3 "%USERPROFILE%\Documents\Arduino\libraries\Adafruit_MP3\" /E /I
 ```
+
+With both folders installed, a sketch includes `<I2S.h>` and `<Adafruit_MP3.h>`.
+`mp3_test.ino` in the repository root uses relative paths instead, so it also
+builds when you open it in place, with no copy into the libraries folder.
 
 **Option B: Library Manager**
 
