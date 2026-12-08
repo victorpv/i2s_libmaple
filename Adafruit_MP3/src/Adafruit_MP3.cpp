@@ -368,11 +368,21 @@ int Adafruit_MP3::tick(){
 	//if we are running out of samples, and don't yet have another buffer ready, get busy.
 	if(outbufs[activeOutbuf].count < OUT_BUFFER_LOWER_THRESH && outbufs[!activeOutbuf].count <= (OUTBUF_SIZE - 1152)){
 		
-		//dumb, but we need to move any bytes to the beginning of the buffer
-		if(readPtr != inBuf && bytesLeft < IN_BUFFER_LOWER_THRESH){
-			memmove(inBuf, readPtr, bytesLeft);
-			readPtr = inBuf;
-			writePtr = inBuf + bytesLeft;
+		/*
+		 * Move any leftover bytes to the beginning of the buffer, but place them so
+		 * that writePtr - the address bufferCallback() fills - lands on a 4-byte
+		 * boundary. SdFat then hands whole sectors straight to the SDIO DMA; a
+		 * misaligned destination makes SdioF1 fall back to one transfer per sector
+		 * through its 512-byte scratch buffer plus a byte copy. bytesLeft is a
+		 * frame-boundary remainder (e.g. 417/418-byte frames), so without this the
+		 * write pointer is misaligned most of the time. The padding bytes in front
+		 * of readPtr are never read by the decoder.
+		 */
+		uint8_t *alignedBase = inBuf + ((4 - (bytesLeft & 3)) & 3);
+		if(readPtr != alignedBase && bytesLeft < IN_BUFFER_LOWER_THRESH){
+			memmove(alignedBase, readPtr, bytesLeft);
+			readPtr = alignedBase;
+			writePtr = alignedBase + bytesLeft;
 		}
 		
 		//get more data from the user application
