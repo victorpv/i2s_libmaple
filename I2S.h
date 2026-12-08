@@ -58,6 +58,9 @@
      * buffer is declared and because the DMA arithmetic is done in halfwords.
      * Override it from the build (-DI2S_BUFFER_SIZE=576) or here; a #define in
      * a sketch does not reach the library, which is compiled separately.
+     *
+     * 0 is allowed: it removes the internal buffer entirely, for applications
+     * that hand the driver their own memory with attachBuffer().
      */
 	#ifndef I2S_BUFFER_SIZE
 	#define I2S_BUFFER_SIZE 1152
@@ -91,8 +94,18 @@
 		 *  to allow the user code to write directly to the i2s buffer,
 		 *  and start/stop/pause tx/rx at any time.
 		 */
-		const void * bufferPtr(){return _xf_data;}; //returns the pointer to the start of the double buffer.
-		uint16_t bufferSize(){return I2S_BUFFER_SIZE*2;}; // returns the size in bytes of the double buffer.
+		const void * bufferPtr(){return _xf_buf;}; //returns the pointer to the start of the double buffer.
+		uint16_t bufferSize(){return _xf_halfBytes * 2;}; // returns the size in bytes of the double buffer.
+		uint16_t halfBufferSize(){return _xf_halfBytes;}; // returns the size in bytes of one of the two buffers.
+		/*
+		 * Use a caller owned double buffer instead of the internal one.
+		 * bytes is the total size of both halves (2 x half). The pointer must be
+		 * 4-byte aligned, each half a whole number of 32-bit words, and the memory
+		 * must stay alive and reserved for the driver until stop()/end().
+		 * Only valid while no transfer is in flight.
+		 */
+		bool attachBuffer(void *buffer, uint16_t bytes);
+		bool useInternalBuffer();
 		inline void circularMode(const bool &circular){_circular = circular;};
 		bool start(bool isTX);
 		bool stop();
@@ -136,8 +149,16 @@
 		volatile uint8_t _xf_active;
 		volatile uint8_t _xf_pending;
 		volatile uint32_t _xf_offset;
+
+		uint8_t *_xf_buf;       // the double buffer in use: the array below, or caller memory
+		uint16_t _xf_halfBytes; // bytes in one of the two halves
+
+		inline uint8_t *xfHalf(uint32_t index) const { return _xf_buf + index * _xf_halfBytes; }
+
+#if I2S_BUFFER_SIZE > 0
 		// 4-byte aligned so the DMA and the word-at-a-time copies in the decoder glue never need a fixup
 		uint32_t _xf_data[2][I2S_BUFFER_SIZE / sizeof(uint32_t)] __attribute__((aligned(4))); // I2S_BUFFER_SIZE is in bytes, so need to divide by 4 for words
+#endif
 		
 		void (*_receiveCallback)(void) = NULL;
 		void (*_transmitCallback)(void) = NULL;
