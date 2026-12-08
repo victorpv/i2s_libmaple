@@ -52,17 +52,44 @@ struct Adafruit_MP3_outbuf {
 	volatile int count;
 };
 
+/*
+ * Fixed-point MP3 decoder for microcontrollers. It needs no audio driver and
+ * no timer of its own: it takes MP3 bytes from a callback and gives the PCM
+ * back in whichever of these ways suits the project.
+ *
+ *   pull       getSamples(buf, n) copies the samples that are ready into a
+ *              buffer of your own; call it from your transfer interrupt.
+ *   zero copy  setOutputBuffer(dst) or decodeFrame(dst) writes the next frame
+ *              straight into memory your DMA plays from; no copy at all.
+ *   callback   setSampleReadyCallback(cb) hands out one stereo frame per
+ *              playback timer interrupt.
+ *
+ * With the I2S library, pass sampleBuffer() to I2SClass::attachBuffer(), then
+ * setOutputBuffer() from loop(). Mp3ZeroCopy in mp3_zero_copy.h does the
+ * handshake for you.
+ *
+ * The decoder state and the output buffer are static, so play one file at a
+ * time and use one instance.
+ */
 class Adafruit_MP3 {
 public:
 	Adafruit_MP3() : hMP3Decoder() { inbufend = (inBuf + INBUF_SIZE); }
 	~Adafruit_MP3() { MP3FreeDecoder(hMP3Decoder); };
 	bool begin();
 	void setBufferCallback(int (*fun_ptr)(uint8_t *, int));
-#if defined (__STM32F1__)
-	void getSamples(volatile int16_t * ,volatile uint16_t);
-	void setChangeRateCallback(void (*fun_ptr)(uint32_t));
-#endif
 	void setSampleReadyCallback(void (*fun_ptr)(int16_t, int16_t));
+	/*
+	 * Copy ready samples into dst, up to num. For a driver that fills its own
+	 * DMA buffer; call it from the transfer callback. It copies nothing when
+	 * the decoder has no samples ready, so a late callback underruns quietly
+	 * instead of blocking the interrupt.
+	 */
+	void getSamples(volatile int16_t * ,volatile uint16_t);
+	/*
+	 * Called when the sample rate of the stream changes, so the output clock
+	 * can follow it (I2SClass::setSampleRate, for example).
+	 */
+	void setChangeRateCallback(void (*fun_ptr)(uint32_t));
 	/*
 	 * The two decoded frames, contiguous and 4-byte aligned: two OUTBUF_SIZE
 	 * halves, each exactly one MPEG frame at 44.1/48 kHz stereo. Sized to be
@@ -76,6 +103,25 @@ public:
 	 */
 	uint8_t channelCount();
 	/*
+	 * Samples per channel in the frame just decoded, so all of them for mono:
+	 * 1152 for MPEG-1, 576 for MPEG-2 and MPEG-2.5. Valid once playback has
+	 * started.
+	 */
+	uint16_t frameSamples();
+	/*
+	 * Sample rate of the stream, from the last frame header. Starts at
+	 * MP3_SAMPLE_RATE_DEFAULT.
+	 */
+	uint32_t sampleRate();
+	/*
+	 * Decode one frame into dst: the whole decoder for a caller that owns its
+	 * output memory and needs neither the timer nor the callbacks. Refills the
+	 * input buffer through setBufferCallback() when it runs low.
+	 * 0 when a frame was written to dst, 1 while the first frame header is
+	 * still being looked for, negative ERR_MP3_* on a bad frame.
+	 */
+	int decodeFrame(int16_t *dst);
+	/*
 	 * Decode the next frame into dst instead of the internal half, so the caller
 	 * can point the decoder at the memory the I2S DMA is about to read from.
 	 * Consumed by the next tick(); NULL returns to internal buffering. A single
@@ -84,6 +130,8 @@ public:
 	void setOutputBuffer(int16_t *dst);
 	void play();
 	void stop();
+	/* Same as stop(); named after Adafruit_MP3, which has no stop(). */
+	void pause();
 	void resume();
 	
 	int tick();
@@ -101,6 +149,7 @@ private:
 	
 	volatile int bytesLeft;
 	int32_t sampRate = MP3_SAMPLE_RATE_DEFAULT;
+	uint16_t frameLen = 0;
 	uint8_t *readPtr;
 	uint8_t *writePtr;
 	/*
