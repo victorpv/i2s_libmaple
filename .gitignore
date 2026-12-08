@@ -1,0 +1,5 @@
+# Doxygen output (rebuild with: cd Adafruit_MP3 && doxygen Doxyfile)
+Adafruit_MP3/docs/
+
+# Scratch directory of ci/syntax-check.sh
+.ci/
