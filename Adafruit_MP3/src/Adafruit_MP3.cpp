@@ -416,11 +416,8 @@ int Adafruit_MP3::tick(){
 		if(offset >= 0){
 			readPtr += offset;
 			bytesLeft -= offset;
-			//Serial.print("Decoding a frame took: ");
-		    uint32_t elapsed = micros();
 			//fill the inactive outbuffer
 			err = MP3Decode(hMP3Decoder, &readPtr, (int*) &bytesLeft, outbufs[!activeOutbuf].buffer + outbufs[!activeOutbuf].count, 0);
-			Serial.println(micros()-elapsed,DEC);
 			MP3DecInfo *mp3DecInfo = (MP3DecInfo *)hMP3Decoder;
 			outbufs[!activeOutbuf].count += mp3DecInfo->nGrans * mp3DecInfo->nGranSamps * mp3DecInfo->nChans;
 
