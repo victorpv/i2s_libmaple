@@ -557,6 +557,9 @@ a buffer has been attached.
 | `setSampleReadyCallback(cb)` | Set PCM output callback | `void(*)(int16_t,int16_t)` | — |
 | `setChangeRateCallback(cb)` | Set rate change callback | `void(*)(uint32_t)` | — |
 | `getSamples(buf, count)` | **STM32F1 only** Direct DMA fill | `volatile int16_t*`, `uint16_t` | — |
+| `sampleBuffer()` | The two decoded frames as one contiguous, 4-byte aligned block | — | `int16_t*` |
+| `sampleBufferBytes()` | Size of that block (both frames) | — | `uint16_t` |
+| `setOutputBuffer(dst)` | Decode the next frame into `dst` instead of the internal buffer | `int16_t*`, or `NULL` to go back | — |
 
 ### Callbacks
 
@@ -577,6 +580,13 @@ void rateCallback(uint32_t newRate) {
     I2S.setSampleRate(newRate);
 }
 ```
+
+`sampleBuffer()` and `setOutputBuffer()` are what remove the copy between the decoder
+and the I2S DMA: `outSamples[2][2304]` is one 9216-byte block, exactly one MPEG frame
+per half at 44.1/48 kHz stereo, so it satisfies `I2S.attachBuffer()`. Hand the half the
+DMA has just finished with to `setOutputBuffer()` from the I2S callback and the next
+`tick()` writes the next frame straight into it; `play()` puts the decoder back on its
+internal buffering, and `getSamples()` keeps working unchanged for the copying path.
 
 ---
 
