@@ -15,6 +15,9 @@
 #   CORE_DIR   existing checkout to use instead of cloning
 #   WORK       scratch directory (default: .ci)
 #
+# Both the default build and the zero-buffer build (I2S_BUFFER_SIZE=0, for
+# applications that attach their own DMA buffer) are checked.
+#
 # Usage: ci/syntax-check.sh
 set -euo pipefail
 
@@ -66,40 +69,57 @@ done
 DEFINES=(-DF_CPU=72000000 -DARDUINO=100 -D__STM32F1__ -D"$MCU")
 SOURCES=("$REPO_ROOT/I2S.cpp")
 
+# Two configurations must build: the default one, and the one the library is
+# built with when the application owns the DMA memory and hands it over with
+# I2SClass::attachBuffer(). I2S_BUFFER_SIZE == 0 removes the built-in array, so
+# the second build is what catches any accidental use of it outside the guards.
+CONFIGS=("" "-DI2S_BUFFER_SIZE=0")
+
+# $cfg is used unquoted on purpose: it is empty or one whole -D flag.
+config_label() { echo "${1:-default}"; }
+
 echo "==> core:    $CORE_ROOT"
 echo "==> variant: $VARIANT ($MCU)"
 
 if command -v arm-none-eabi-g++ >/dev/null 2>&1; then
     echo "==> compiler: arm-none-eabi-g++ (ARM syntax check)"
-    arm-none-eabi-g++ -std=gnu++14 -fsyntax-only -mcpu=cortex-m3 -mthumb \
-        "${DEFINES[@]}" "${INCLUDES[@]}" "${SOURCES[@]}"
+    for cfg in "${CONFIGS[@]}"; do
+        echo "    $(config_label "$cfg")"
+        arm-none-eabi-g++ -std=gnu++14 -fsyntax-only -mcpu=cortex-m3 -mthumb \
+            "${DEFINES[@]}" $cfg "${INCLUDES[@]}" "${SOURCES[@]}"
+    done
     echo "PASS"
     exit 0
 fi
 
 echo "==> compiler: host g++ fallback (no ARM toolchain found)"
-LOG="$(mktemp)"
-set +e
-g++ -std=gnu++14 -fsyntax-only "${DEFINES[@]}" "${INCLUDES[@]}" "${SOURCES[@]}" >"$LOG" 2>&1
-status=$?
-set -e
+for cfg in "${CONFIGS[@]}"; do
+    label="$(config_label "$cfg")"
+    LOG="$(mktemp)"
+    set +e
+    g++ -std=gnu++14 -fsyntax-only "${DEFINES[@]}" $cfg "${INCLUDES[@]}" "${SOURCES[@]}" >"$LOG" 2>&1
+    status=$?
+    set -e
 
-if [ "$status" -eq 0 ]; then
-    echo "PASS"
+    if [ "$status" -eq 0 ]; then
+        echo "    $label"
+        rm -f "$LOG"
+        continue
+    fi
+
+    # On a 64-bit host, libmaple's bitband.h casts a pointer to a 32-bit integer
+    # and trips -Werror-style precision diagnostics. That is an artifact of
+    # checking 32-bit-targeted headers on x86_64, not a defect in this library.
+    STRAY="$(grep 'error:' "$LOG" | grep -v 'bitband\.h' || true)"
+    if [ -n "$STRAY" ]; then
+        echo "FAIL ($label)"
+        echo "$STRAY"
+        rm -f "$LOG"
+        exit 1
+    fi
+
+    echo "    $label (only the known 64-bit-host bitband.h artifact)"
     rm -f "$LOG"
-    exit 0
-fi
+done
 
-# On a 64-bit host, libmaple's bitband.h casts a pointer to a 32-bit integer and
-# trips -Werror-style precision diagnostics. That is an artifact of checking
-# 32-bit-targeted headers on x86_64, not a defect in this library.
-STRAY="$(grep 'error:' "$LOG" | grep -v 'bitband\.h' || true)"
-if [ -n "$STRAY" ]; then
-    echo "FAIL"
-    echo "$STRAY"
-    rm -f "$LOG"
-    exit 1
-fi
-
-echo "PASS (only the known 64-bit-host bitband.h artifact)"
-rm -f "$LOG"
+echo "PASS"
