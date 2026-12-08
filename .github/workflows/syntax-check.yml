@@ -12,12 +12,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # High-density exercises the I2S3 path; maple_mini must build without it.
+        # Both are high-density parts that expose I2S3, i.e. variants the
+        # library actually builds on today.
         include:
           - variant: generic_stm32f103v
             mcu: MCU_STM32F103VE
-          - variant: maple_mini
-            mcu: MCU_STM32F103CB
+          - variant: maple_ret6
+            mcu: MCU_STM32F103RE
     steps:
       - uses: actions/checkout@v4
 

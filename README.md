@@ -849,8 +849,9 @@ void i2sCallback() {
   `setSampleRate()` accepts 8 kHz-192 kHz but the F1 I2S clock divider cannot
   actually reach the top of that range at 72 MHz.
 - Compile gate: `ci/syntax-check.sh` compiles `I2S.cpp` against a pinned core for
-  every variant/density combination. It uses `arm-none-eabi-g++` when available
-  and falls back to a host `-fsyntax-only` check otherwise.
+  the supported variants (`generic_stm32f103v`, `maple_ret6`). It uses
+  `arm-none-eabi-g++` when available and falls back to a host `-fsyntax-only`
+  check otherwise.
 
 ## 📄 License
 

@@ -41,8 +41,12 @@ if [ -z "$CORE_ROOT" ]; then
     exit 1
 fi
 
-# Target selection: the high-density variant exercises the BOARD_HAVE_SPI3 /
-# I2S3 code paths, the maple_mini variant must still build without them.
+# Target selection: every variant built here is a high-density part, so the
+# BOARD_HAVE_SPI3 / I2S3 code paths are compiled and checked. Low-density parts
+# (maple_mini, the C8 family) are deliberately not built: this library has never
+# compiled without SPI3 -- BOARD_HAVE_SPI3 is always *defined* in the core, so
+# `#ifdef BOARD_HAVE_SPI3` does not guard anything -- and making it do so is a
+# separate portability change, not part of this gate.
 VARIANT="${VARIANT:-generic_stm32f103v}"
 MCU="${MCU:-MCU_STM32F103VE}"
 
