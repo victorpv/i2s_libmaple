@@ -49,7 +49,21 @@
     };
 	
     //size of each buffer in bytes (there are 2)
+    /*
+     * Driver RAM is 2 * I2S_BUFFER_SIZE bytes, so this is the knob to turn on a
+     * RAM-tight target: 1152 (the default) is one MP3 granule pair, 576 halves
+     * both the RAM and the interval between buffer callbacks.
+     *
+     * It must be a whole number of 32-bit words, both because that is how the
+     * buffer is declared and because the DMA arithmetic is done in halfwords.
+     * Override it from the build (-DI2S_BUFFER_SIZE=576) or here; a #define in
+     * a sketch does not reach the library, which is compiled separately.
+     */
+	#ifndef I2S_BUFFER_SIZE
 	#define I2S_BUFFER_SIZE 1152
+	#endif
+    static_assert(I2S_BUFFER_SIZE % 4 == 0, "I2S_BUFFER_SIZE must be a multiple of 4 bytes");
+
     static constexpr uint32_t MIN_SAMPLE_RATE = 8000;
     static constexpr uint32_t MAX_SAMPLE_RATE = 192000;
 	
@@ -60,8 +74,6 @@
 		I2S_PCM_MODE = SPI_I2SCFGR_I2SSTD_PCM
 	} i2s_mode_t;
 	
-    static void (*_i2s2_this);
-    static void (*_i2s3_this);
 
 	
 	class I2SClass : public Stream
@@ -124,7 +136,8 @@
 		volatile uint8_t _xf_active;
 		volatile uint8_t _xf_pending;
 		volatile uint32_t _xf_offset;
-		uint32_t _xf_data[2][I2S_BUFFER_SIZE / sizeof(uint32_t)]; // I2S_BUFFER_SIZE is in bytes, so need to divide by 4 for words
+		// 4-byte aligned so the DMA and the word-at-a-time copies in the decoder glue never need a fixup
+		uint32_t _xf_data[2][I2S_BUFFER_SIZE / sizeof(uint32_t)] __attribute__((aligned(4))); // I2S_BUFFER_SIZE is in bytes, so need to divide by 4 for words
 		
 		void (*_receiveCallback)(void) = NULL;
 		void (*_transmitCallback)(void) = NULL;

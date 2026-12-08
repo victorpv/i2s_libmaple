@@ -26,6 +26,16 @@
 
 #include "I2S.h"
 
+/*
+ * The constructors point these at the instance that owns each peripheral so the
+ * static ISR trampolines can reach it.  They live here rather than in the
+ * header because a `static` file-scope variable declared in a header gives
+ * every translation unit its own copy -- the sketch used to reserve 4 bytes of
+ * RAM for each of them and never touch them.
+ */
+static I2SClass *volatile _i2s2_this = NULL;
+static I2SClass *volatile _i2s3_this = NULL;
+
 #define I2S_STATE_IDLE     0
 #define I2S_STATE_READY    1
 #define I2S_STATE_RECEIVE  2
@@ -112,14 +122,14 @@ I2SClass::I2SClass(spi_dev *dev)
         _i2sDmaDev = DMA1;
         _i2sTxDmaChannel = DMA_CH5;
         _i2sRxDmaChannel = DMA_CH4;
-        _i2s2_this = (void*) this;
+        _i2s2_this = this;
         _eventCallback = &I2SClass::_i2s2EventCallback;
         break;
     case RCC_SPI3:
         _i2sDmaDev = DMA2;
         _i2sTxDmaChannel = DMA_CH2;
         _i2sRxDmaChannel = DMA_CH1;
-        _i2s3_this = (void*) this;
+        _i2s3_this = this;
         _eventCallback = &I2SClass::_i2s3EventCallback;
         break;
     default:
@@ -1021,12 +1031,12 @@ void I2SClass::EventCallback()
 
 void I2SClass::_i2s2EventCallback()
 {
-    reinterpret_cast<class I2SClass*>(_i2s2_this)->EventCallback();
+    _i2s2_this->EventCallback();
 }
 #ifdef BOARD_HAVE_SPI3
 void I2SClass::_i2s3EventCallback()
 {
-    reinterpret_cast<class I2SClass*>(_i2s3_this)->EventCallback();
+    _i2s3_this->EventCallback();
 }
 #endif
 
