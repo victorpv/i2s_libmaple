@@ -767,10 +767,20 @@ size_t I2SClass::write(const uint8_t *buffer, size_t size)
 
 size_t I2SClass::write(int16_t sample)
 {
-    size_t sent = 0;
-    while (sent < _width / 8)
-        sent += write((const void*)(&sample + sent), (_width / 8));
-    return sent;
+    if (_width == 0) {
+        return 0;
+    }
+    if (_width == 16) {
+        return write((const void*)&sample, sizeof(sample));
+    }
+    /*
+     * 24- and 32-bit samples travel in a 32-bit frame, so widen instead of
+     * reading sizeof(int16_t) bytes' worth of stack past &sample.  The old loop
+     * also never terminated when write() returned 0 for a full buffer, because
+     * `sent` stayed put while the condition stayed true.
+     */
+    int32_t widened = (int32_t)sample;
+    return write((const void*)&widened, sizeof(widened));
 }
 
 /**
@@ -783,10 +793,14 @@ size_t I2SClass::write(int16_t sample)
 
 size_t I2SClass::write(int32_t sample)
 {
-    size_t sent = 0;
-    while (sent < _width / 8)
-        sent += write((const void*)(&sample + sent), (_width / 8));
-    return sent;
+    if (_width == 0) {
+        return 0;
+    }
+    if (_width == 16) {
+        int16_t narrowed = (int16_t)sample;
+        return write((const void*)&narrowed, sizeof(narrowed));
+    }
+    return write((const void*)&sample, sizeof(sample));
 }
 
 /*
