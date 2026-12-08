@@ -135,7 +135,13 @@ typedef struct _MP3FrameInfo {
 } MP3FrameInfo;
 
 /* public API */
-HMP3Decoder MP3InitDecoder(void);
+
+/*
+ * MP3InitDecoder() takes the memory for one decoder: a caller-provided
+ * MP3DecoderState (see mp3state.h). This port keeps no static decoder state, so
+ * two decoders can run side by side. Returns 0 if state is NULL.
+ */
+HMP3Decoder MP3InitDecoder(void *state);
 void MP3FreeDecoder(HMP3Decoder hMP3Decoder);
 int MP3Decode(HMP3Decoder hMP3Decoder, unsigned char **inbuf, int *bytesLeft, short *outbuf, int useSize);
 

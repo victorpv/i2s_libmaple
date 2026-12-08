@@ -57,11 +57,11 @@
  *
  * Return:      handle to mp3 decoder instance, 0 if malloc fails
  **************************************************************************************/
-HMP3Decoder MP3InitDecoder(void)
+HMP3Decoder MP3InitDecoder(void *state)
 {
 	MP3DecInfo *mp3DecInfo;
 
-	mp3DecInfo = AllocateBuffers();
+	mp3DecInfo = AllocateBuffers(state);
 
 	return (HMP3Decoder)mp3DecInfo;
 }
