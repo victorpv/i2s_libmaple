@@ -42,9 +42,14 @@
 
 #endif
 
+/*
+ * Bookkeeping only: the samples live in Adafruit_MP3::outSamples, which is one
+ * contiguous block so that both frames can be handed to a DMA as they are. A
+ * sample array between the two counters would put 4 bytes in the middle of the
+ * block and make each half a separate, unaligned-for-DMA buffer.
+ */
 struct Adafruit_MP3_outbuf {
 	volatile int count;
-	__attribute__ ((aligned (4)))int16_t buffer[OUTBUF_SIZE];
 };
 
 class Adafruit_MP3 {
@@ -58,6 +63,20 @@ public:
 	void setChangeRateCallback(void (*fun_ptr)(uint32_t));
 #endif
 	void setSampleReadyCallback(void (*fun_ptr)(int16_t, int16_t));
+	/*
+	 * The two decoded frames, contiguous and 4-byte aligned: two OUTBUF_SIZE
+	 * halves, each exactly one MPEG frame at 44.1/48 kHz stereo. Sized to be
+	 * passed straight to I2SClass::attachBuffer().
+	 */
+	int16_t *sampleBuffer();
+	uint16_t sampleBufferBytes();
+	/*
+	 * Decode the next frame into dst instead of the internal half, so the caller
+	 * can point the decoder at the memory the I2S DMA is about to read from.
+	 * Consumed by the next tick(); NULL returns to internal buffering. A single
+	 * pointer store, so it is safe to call from an ISR. play() resets it.
+	 */
+	void setOutputBuffer(int16_t *dst);
 	void play();
 	void stop();
 	void resume();

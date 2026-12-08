@@ -16,7 +16,18 @@ static void MP3_Handler();
 
 volatile bool activeOutbuf;
 Adafruit_MP3_outbuf outbufs[2];
+/*
+ * The decoded PCM, as one contiguous block: outSamples[0] is immediately
+ * followed by outSamples[1], with no counter in between, so the pair can be
+ * handed to I2SClass::attachBuffer() and played without a copy. One array is
+ * exactly one MPEG frame at 44.1/48 kHz stereo (2 granules * 576 samples * 2
+ * channels * 2 bytes); align it so the DMA and the 32-bit copies in getSamples()
+ * are happy.
+ */
+__attribute__ ((aligned (4))) int16_t outSamples[2][OUTBUF_SIZE];
 volatile int16_t *outptr;
+/* Set by setOutputBuffer(): decode the next frame there instead of outSamples. */
+static int16_t *nextFrame;
 static void (*sampleReadyCallback)(int16_t, int16_t);
 
 #if defined (__STM32F1__)
@@ -229,6 +240,43 @@ void Adafruit_MP3::setChangeRateCallback(void (*fun_ptr)(uint32_t)) { changeRate
 
 /**
  *****************************************************************************************
+ *  @brief      The decoded PCM, as one contiguous block of two halves.
+ *
+ *  @return     pointer to the first sample of the first half
+ ****************************************************************************************/
+int16_t *Adafruit_MP3::sampleBuffer()
+{
+	return &outSamples[0][0];
+}
+
+/**
+ *****************************************************************************************
+ *  @brief      Size of that block, i.e. both halves, in bytes.
+ *
+ *  @return     bytes
+ ****************************************************************************************/
+uint16_t Adafruit_MP3::sampleBufferBytes()
+{
+	return (uint16_t)sizeof(outSamples);
+}
+
+/**
+ *****************************************************************************************
+ *  @brief      Ask the next tick() to decode into dst instead of the internal
+ *				buffer, so the caller can play that memory directly with the I2S DMA.
+ *				Consumed by one tick(); NULL goes back to internal buffering.
+ *
+ *	@param		dst where the next frame goes, or NULL
+ *
+ *  @return     none
+ ****************************************************************************************/
+void Adafruit_MP3::setOutputBuffer(int16_t *dst)
+{
+	nextFrame = dst;
+}
+
+/**
+ *****************************************************************************************
  *  @brief      Play an mp3 file. This function resets the buffers and should only be used
  *				when beginning playback of a new mp3 file. If playback has been stopped
  *				and you would like to resume playback at the current location, use Adafruit_MP3::resume instead.
@@ -241,6 +289,7 @@ void Adafruit_MP3::play()
 	activeOutbuf = 0;
 	readPtr = inBuf;
 	writePtr = inBuf;
+	nextFrame = NULL;
 	
 	outbufs[0].count = 0;
 	outbufs[1].count = 0;
@@ -361,7 +410,7 @@ int Adafruit_MP3::tick(){
 	if(outbufs[activeOutbuf].count == 0 && outbufs[!activeOutbuf].count > 0){
 		//time to swap the buffers
 		activeOutbuf = !activeOutbuf;
-		outptr = outbufs[activeOutbuf].buffer;
+		outptr = outSamples[activeOutbuf];
 	}
 	interrupts();
 	
@@ -422,14 +471,26 @@ int Adafruit_MP3::tick(){
 			return 1;
 		}
 		
-		offset = MP3FindSyncWord((unsigned char *)readPtr, bytesLeft);
+					offset = MP3FindSyncWord((unsigned char *)readPtr, bytesLeft);
 		if(offset >= 0){
 			readPtr += offset;
 			bytesLeft -= offset;
-			//fill the inactive outbuffer
-			err = MP3Decode(hMP3Decoder, &readPtr, (int*) &bytesLeft, outbufs[!activeOutbuf].buffer + outbufs[!activeOutbuf].count, 0);
+			/*
+			 * Fill the caller's buffer if it asked for the next frame there
+			 * (zero-copy playback), otherwise the inactive outbuffer. In the
+			 * first case the sample count is not ours to track: the caller knows
+			 * the frame is whole, and outbufs[] stays at zero so the swap logic
+			 * below leaves it alone.
+			 */
+			int16_t *dst = nextFrame;
+			nextFrame = NULL;
+			bool direct = (dst != NULL);
+			if(!direct) dst = outSamples[!activeOutbuf] + outbufs[!activeOutbuf].count;
+
+			err = MP3Decode(hMP3Decoder, &readPtr, (int*) &bytesLeft, dst, 0);
 			MP3DecInfo *mp3DecInfo = (MP3DecInfo *)hMP3Decoder;
-			outbufs[!activeOutbuf].count += mp3DecInfo->nGrans * mp3DecInfo->nGranSamps * mp3DecInfo->nChans;
+			if(!direct)
+				outbufs[!activeOutbuf].count += mp3DecInfo->nGrans * mp3DecInfo->nGranSamps * mp3DecInfo->nChans;
 
 			if (err) {
 				return err;
@@ -438,9 +499,9 @@ int Adafruit_MP3::tick(){
 		// If the buffer got empty while decoding, switch it.
 	    noInterrupts();
 	    if(outbufs[activeOutbuf].count == 0 && outbufs[!activeOutbuf].count > 0){
-	        //time to swap the buffers
-	        activeOutbuf = !activeOutbuf;
-	        outptr = outbufs[activeOutbuf].buffer;
+	        	    //time to swap the buffers
+	    activeOutbuf = !activeOutbuf;
+	    outptr = outSamples[activeOutbuf];
 	    }
 	    interrupts();
 	}
