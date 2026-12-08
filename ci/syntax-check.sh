@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# Compile gate for I2S.cpp against the libmaple-based STM32 core
-# (Roger Clark's Arduino_STM32), which is *not* the STM32 HAL core.
+# Compile gate for I2S.cpp and Adafruit_MP3.cpp against the libmaple-based
+# STM32 core (Roger Clark's Arduino_STM32), which is *not* the STM32 HAL core.
 #
 # A full ARM build needs arm-none-eabi-g++ and a complete core install, so this
 # prefers that when it is available and otherwise falls back to a host-side C++
@@ -61,13 +61,17 @@ INCLUDES=(
     -I"$CORE_ROOT/cores/maple"
     -I"$CORE_ROOT/variants/$VARIANT"
     -I"$REPO_ROOT"
+    -I"$REPO_ROOT/Adafruit_MP3/src"
 )
 for dir in "$CORE_ROOT/system/libmaple/include" "$CORE_ROOT/system/libmaple" \
            "$CORE_ROOT/system/libmaple/stm32f1/include"; do
     [ -d "$dir" ] && INCLUDES+=(-I"$dir")
 done
 DEFINES=(-DF_CPU=72000000 -DARDUINO=100 -D__STM32F1__ -D"$MCU")
-SOURCES=("$REPO_ROOT/I2S.cpp")
+# Both the driver and the decoder: the sketch uses the two together, and the
+# decoder carries the ARM specific paths (getSamples, the rate callback) that
+# only the real target headers check.
+SOURCES=("$REPO_ROOT/I2S.cpp" "$REPO_ROOT/Adafruit_MP3/src/Adafruit_MP3.cpp")
 
 # Two configurations must build: the default one, and the one the library is
 # built with when the application owns the DMA memory and hands it over with
