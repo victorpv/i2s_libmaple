@@ -149,6 +149,8 @@
 		 * method; sharing them keeps a single implementation of the DMA setup
 		 * and of the buffer index flip.
 		 */
+		bool _applyFormat(int mode, int bitsPerSample, uint16_t &i2scfgr);
+		int _beginCommon(uint16_t i2scfgr, uint16_t i2spr, bool masterClock);
 		bool _enterDirection(bool isTX);
 		void _dmaStartTx(uint32_t xf_index);
 		void _dmaStartRx(uint32_t xf_index);

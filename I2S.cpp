@@ -157,33 +157,25 @@ I2SClass::~I2SClass() {
     }
 }
 
-int I2SClass::begin(int mode, long sampleRate, int bitsPerSample, bool masterClock)
+/*
+ * Decode the mode and sample width arguments into I2SCFGR bits.  Both begin()
+ * overloads accept exactly the same set, so they share one implementation
+ * instead of each carrying its own copy of the two switches.
+ */
+bool I2SClass::_applyFormat(int mode, int bitsPerSample, uint16_t &i2scfgr)
 {
-
-    if (_state != I2S_STATE_IDLE) {
-        return 0;
-    }
-    _sampleRate = sampleRate;
-    // Check to confirm the sampleRate is within range
-    if (sampleRate < MIN_SAMPLE_RATE || sampleRate > MAX_SAMPLE_RATE) {
-        return 0;
-    }
-
-    uint16_t _i2scfgr = SPI_I2SCFGR_I2SMOD_I2S | SPI_I2SCFGR_I2SCFG_MASTER_TX | SPI_I2SCFGR_CKPOL_HIGH;
-    uint16_t _i2spr = 0;
-
     switch (bitsPerSample) {
     case 16:
-        _i2scfgr |= SPI_I2SCFGR_DATLEN_16_BIT | SPI_I2SCFGR_CHLEN_16_BIT;
+        i2scfgr |= SPI_I2SCFGR_DATLEN_16_BIT | SPI_I2SCFGR_CHLEN_16_BIT;
         break;
     case 24:
-        _i2scfgr |= SPI_I2SCFGR_DATLEN_24_BIT | SPI_I2SCFGR_CHLEN_32_BIT;
+        i2scfgr |= SPI_I2SCFGR_DATLEN_24_BIT | SPI_I2SCFGR_CHLEN_32_BIT;
         break;
     case 32:
-        _i2scfgr |= SPI_I2SCFGR_DATLEN_32_BIT | SPI_I2SCFGR_CHLEN_32_BIT;
+        i2scfgr |= SPI_I2SCFGR_DATLEN_32_BIT | SPI_I2SCFGR_CHLEN_32_BIT;
         break;
     default:
-        return 0;
+        return false;
     }
     _width = bitsPerSample;
 
@@ -192,31 +184,33 @@ int I2SClass::begin(int mode, long sampleRate, int bitsPerSample, bool masterClo
     case I2S_RIGHT_JUSTIFIED_MODE:
     case I2S_LEFT_JUSTIFIED_MODE:
     case I2S_PCM_MODE: //  has some errata and doesn't work in all conditions.
-        _i2scfgr |= (uint16_t)mode&0xFFFF;;
-        break;
+        i2scfgr |= (uint16_t)mode;
+        return true;
     default:
-        return 0;
+        return false;
     }
+}
 
-    // Compute ideal _i2spr value
-    _i2spr = compute_i2sspr(sampleRate, bitsPerSample, masterClock);
-
+/*
+ * Apply a decoded configuration and bring up the DMA bookkeeping.  Master and
+ * slave mode differ only in the mode bits of i2scfgr and in whether the MCLK
+ * pin is driven, so the register sequence itself is shared.
+ */
+int I2SClass::_beginCommon(uint16_t i2scfgr, uint16_t i2spr, bool masterClock)
+{
     // Disable SPI peripheral in case it was enabled (SPI and I2S are the same peripheral, but disable bits are different)
     spi_peripheral_disable(_i2s_d);
 
     if (masterClock) {
-        _i2spr |= SPI_I2SPR_MCKOE; // enable Masterclock signal
-        configure_i2s_gpio(_i2s_d, true);
-    } else {
-        configure_i2s_gpio(_i2s_d, false);
+        i2spr |= SPI_I2SPR_MCKOE; // enable Masterclock signal
     }
-
+    configure_i2s_gpio(_i2s_d, masterClock);
 
     i2s_dev_disable (_i2s_d);
     rcc_clk_enable(_i2s_d->clk_id); // clock setup
 
-    _i2s_d->regs->I2SCFGR = _i2scfgr; // apply configuration, default is TX mode, but is idle.
-    _i2s_d->regs->I2SPR = _i2spr; // set prescaler for sample rate
+    _i2s_d->regs->I2SCFGR = i2scfgr; // apply configuration, default is TX mode, but is idle.
+    _i2s_d->regs->I2SPR = i2spr; // set prescaler for sample rate
     i2s_dev_enable (_i2s_d);
 
     /*
@@ -226,22 +220,31 @@ int I2SClass::begin(int mode, long sampleRate, int bitsPerSample, bool masterClo
     dma_init(_i2sDmaDev);
     dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, _eventCallback);
 
-    /*
-    switch (_i2s_d->clk_id) {
-		case RCC_SPI2:
-        dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, &I2SClass::_i2s2EventCallback);
-        break;
-		case RCC_SPI3:
-        dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, &I2SClass::_i2s3EventCallback);
-        break;
-		default:
-        ASSERT(0);
-	}
-     */
-
     _state = I2S_STATE_READY;
 
     return 1;
+}
+
+int I2SClass::begin(int mode, long sampleRate, int bitsPerSample, bool masterClock)
+{
+
+    if (_state != I2S_STATE_IDLE) {
+        return 0;
+    }
+    _sampleRate = sampleRate;
+    // Check to confirm the sampleRate is within range
+    if (sampleRate < (long)MIN_SAMPLE_RATE || sampleRate > (long)MAX_SAMPLE_RATE) {
+        return 0;
+    }
+
+    uint16_t _i2scfgr = SPI_I2SCFGR_I2SMOD_I2S | SPI_I2SCFGR_I2SCFG_MASTER_TX | SPI_I2SCFGR_CKPOL_HIGH;
+
+    if (!_applyFormat(mode, bitsPerSample, _i2scfgr)) {
+        return 0;
+    }
+
+    // Compute ideal _i2spr value, then apply the configuration
+    return _beginCommon(_i2scfgr, compute_i2sspr(sampleRate, bitsPerSample, masterClock), masterClock);
 }
 
 
@@ -252,68 +255,14 @@ int I2SClass::begin(int mode, int bitsPerSample)
     if (_state != I2S_STATE_IDLE) {
         return 0;
     }
+
     uint16_t _i2scfgr = SPI_I2SCFGR_I2SMOD_I2S | SPI_I2SCFGR_I2SCFG_SLAVE_TX;
-    uint16_t _i2spr = 2; // not sure if needed, need to recheck Datasheet
 
-    switch (mode) {
-    case I2S_PHILIPS_MODE:
-    case I2S_RIGHT_JUSTIFIED_MODE:
-    case I2S_LEFT_JUSTIFIED_MODE:
-    case I2S_PCM_MODE: // This has some errata and doesn't work in all conditions.
-        _i2scfgr |= mode;
-        break;
-    default:
+    if (!_applyFormat(mode, bitsPerSample, _i2scfgr)) {
         return 0;
     }
 
-    switch (bitsPerSample) {
-    case 16:
-        _i2scfgr |= SPI_I2SCFGR_DATLEN_16_BIT | SPI_I2SCFGR_CHLEN_16_BIT;
-        break;
-    case 24:
-        _i2scfgr |= SPI_I2SCFGR_DATLEN_24_BIT | SPI_I2SCFGR_CHLEN_32_BIT;
-        break;
-    case 32:
-        _i2scfgr |= SPI_I2SCFGR_DATLEN_32_BIT | SPI_I2SCFGR_CHLEN_32_BIT;
-        break;
-    default:
-        return 0;
-    }
-    _width = bitsPerSample;
-
-    spi_peripheral_disable(_i2s_d);
-    configure_i2s_gpio(_i2s_d, 0);
-
-    i2s_dev_disable (_i2s_d);
-    rcc_clk_enable(_i2s_d->clk_id); // clock setup
-    _i2s_d->regs->I2SCFGR = _i2scfgr; // set configuration, direction is RX, but is idle until enabled
-    _i2s_d->regs->I2SPR = _i2spr; // set prescaler
-    i2s_dev_enable (_i2s_d);
-
-    dma_init(_i2sDmaDev);
-
-    /*
-     * Todo: check about moving this somewhere else, so we attach TX or RX as needed.
-     */
-
-    dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, _eventCallback);
-    /*
-    switch (_i2s_d->clk_id) {
-		case RCC_SPI2:
-        dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, &I2SClass::_i2s2EventCallback);
-        break;
-		case RCC_SPI3:
-        dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, &I2SClass::_i2s3EventCallback);
-        break;
-		default:
-        ASSERT(0);
-	}
-     */
-
-    _state = I2S_STATE_READY;
-
-    return 1;
-
+    return _beginCommon(_i2scfgr, 2 /* not sure if needed, need to recheck Datasheet */, false);
 }
 
 void I2SClass::end()
