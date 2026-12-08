@@ -39,6 +39,35 @@
 
 #define i2s_dev_transmit(dev) bb_peri_set_bit(&dev->regs->I2SCFGR, SPI_I2SCFGR_DIR_BIT, 0);
 #define i2s_dev_receive(dev) bb_peri_set_bit(&dev->regs->I2SCFGR, SPI_I2SCFGR_DIR_BIT, 1);
+
+/*
+ * PRIMASK save/restore guard.
+ *
+ * _xf_offset packs the active buffer index in bit 31 and a byte count in bits
+ * 0..30, and is read-modify-written from both the DMA ISR and the Stream API, so
+ * every one of those sequences has to be atomic.  Saving and restoring PRIMASK --
+ * rather than unconditionally re-enabling interrupts -- keeps a caller's own
+ * critical section intact.  A scope guard is used because these functions return
+ * early, and a missed restore would leave interrupts masked forever.
+ */
+namespace {
+
+class IrqLock {
+public:
+    IrqLock() {
+        __asm__ volatile ("mrs %0, primask" : "=r" (_primask) :: "memory");
+        __asm__ volatile ("cpsid i" ::: "memory");
+    }
+    ~IrqLock() {
+        __asm__ volatile ("msr primask, %0" :: "r" (_primask) : "memory");
+    }
+private:
+    uint32_t _primask;
+    IrqLock(const IrqLock &);
+    IrqLock &operator=(const IrqLock &);
+};
+
+} // namespace
 #define armv7m_core_yield() __asm__ volatile ("wfe; sev; wfe");
 
 #if CYCLES_PER_MICROSECOND != 72
@@ -416,9 +445,12 @@ bool I2SClass::stop()
 {
     if (!pause(true)) return false;
     _state = I2S_STATE_READY;
-    _xf_active = 0;
-    _xf_pending = 0;
-    _xf_offset = 0;
+    {
+        IrqLock lock;
+        _xf_active = 0;
+        _xf_pending = 0;
+        _xf_offset = 0;
+    }
     return true;
 }
 
@@ -473,6 +505,9 @@ int I2SClass::available()
 {
     uint32_t xf_offset, xf_index, xf_count;
 
+    /* The offset update below is a read-modify-write shared with the DMA ISR. */
+    IrqLock lock;
+
     switch (_state) {
     case I2S_STATE_READY:
         i2s_dev_receive(_i2s_d);
@@ -486,14 +521,7 @@ int I2SClass::available()
 
     if (!_xf_active)
     {
-        xf_offset = _xf_offset; // need to change this for __LDREXW, but it's not in the library, need to add?
-        /*
-         * __STATIC_FORCEINLINE uint32_t __LDREXW(volatile uint32_t *addr) {
-         *     uint32_t result;
-         *     __ASM volatile ("ldrex %0, [%1]" : "=r" (result) : "r" (addr));
-         *     return result;
-         * }
-         */
+        xf_offset = _xf_offset;
         xf_index  = xf_offset >> 31;
         xf_count  = xf_offset & 0x7fffffff;
 
@@ -513,7 +541,6 @@ int I2SClass::available()
 
             dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
             dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
-
             dma_enable(_i2sDmaDev, _i2sRxDmaChannel);
         }
     }
@@ -528,6 +555,9 @@ int I2SClass::available()
 int I2SClass::peek()
 {
     uint32_t xf_offset, xf_index, xf_count;
+
+    /* The offset update below is a read-modify-write shared with the DMA ISR. */
+    IrqLock lock;
 
     switch (_state) {
     case I2S_STATE_READY:
@@ -564,11 +594,8 @@ int I2SClass::peek()
                     (uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
 
             dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
-
             dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
-
             dma_enable(_i2sDmaDev, _i2sRxDmaChannel);
-
 
         }
     }
@@ -719,7 +746,6 @@ void I2SClass::flush()
 
 size_t I2SClass::availableForWrite()
 {
-
     switch (_state) {
     case I2S_STATE_READY:
         i2s_dev_transmit(_i2s_d);
@@ -730,6 +756,8 @@ size_t I2SClass::availableForWrite()
     default:
         return 0;
     }
+
+    IrqLock lock;
     return I2S_BUFFER_SIZE - (_xf_offset & 0x7fffffff);
 }
 
@@ -811,6 +839,7 @@ size_t I2SClass::write(int32_t sample)
 size_t I2SClass::write(const void *buffer, size_t size)
 {
     uint32_t xf_offset, xf_index, xf_count;
+
     switch (_state) {
     case I2S_STATE_READY:
         i2s_dev_transmit(_i2s_d);
@@ -822,48 +851,68 @@ size_t I2SClass::write(const void *buffer, size_t size)
         return 0;
     }
 
-    if      (_width == 32) { size &= ~3; }
-    else if (_width == 16) { size &= ~1; }
+    /*
+     * 24-bit data is carried in a 32-bit frame (CHLEN_32_BIT/DATLEN_24_BIT), so
+     * it is word aligned like 32-bit; only 16-bit frames are halfword aligned.
+     */
+    if (_width == 16) { size &= ~(size_t)1; }
+    else              { size &= ~(size_t)3; }
 
-    xf_offset = _xf_offset;
-    xf_index  = xf_offset >> 31;
-    xf_count  = xf_offset & 0x7fffffff;
+    /*
+     * Reserve the space under the guard, then copy with interrupts enabled.  The
+     * count is advanced before the memcpy so a concurrent ISR can never hand the
+     * same bytes out twice.
+     */
+    {
+        IrqLock lock;
 
-    if ((xf_count + size) > I2S_BUFFER_SIZE) {
-        size = I2S_BUFFER_SIZE - xf_count;
+        xf_offset = _xf_offset;
+        xf_index  = xf_offset >> 31;
+        xf_count  = xf_offset & 0x7fffffff;
+
+        if ((xf_count + size) > I2S_BUFFER_SIZE) {
+            size = I2S_BUFFER_SIZE - xf_count;
+        }
+
+        if (size)
+        {
+            _xf_offset = (xf_index << 31) | (xf_count + size);
+        }
     }
 
     if (size)
     {
         memcpy(&(((uint8_t*)&_xf_data[xf_index][0])[xf_count]), buffer, size);
-
-        xf_count += size;
-        _xf_offset = (xf_index << 31) | xf_count;
     }
 
-    if (!_xf_active)
     {
-        xf_offset = _xf_offset;
-        xf_index  = xf_offset >> 31;
-        xf_count  = xf_offset & 0x7fffffff;
+        IrqLock lock;
 
-        if (xf_count == I2S_BUFFER_SIZE)
+        if (!_xf_active)
         {
-            _xf_active = true;
-            _xf_offset = (xf_index ^ 1) << 31;
+            xf_offset = _xf_offset;
+            xf_index  = xf_offset >> 31;
+            xf_count  = xf_offset & 0x7fffffff;
 
-            dma_setup_transfer(_i2sDmaDev, _i2sTxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                    (volatile uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE |  DMA_FROM_MEM | DMA_TRNS_CMPLT));
+            if (xf_count == I2S_BUFFER_SIZE)
+            {
+                _xf_active = true;
+                _xf_offset = (xf_index ^ 1) << 31;
 
-            dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, I2S_BUFFER_SIZE/2);
+                dma_setup_transfer(_i2sDmaDev, _i2sTxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
+                        (volatile uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE |  DMA_FROM_MEM | DMA_TRNS_CMPLT));
 
-            dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, _eventCallback);
+                dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, I2S_BUFFER_SIZE/2);
 
-            dma_enable(_i2sDmaDev, _i2sTxDmaChannel);
+                dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, _eventCallback);
 
-            spi_tx_dma_enable(_i2s_d);
+                dma_enable(_i2sDmaDev, _i2sTxDmaChannel);
+
+                spi_tx_dma_enable(_i2s_d);
+            }
         }
     }
+
     return size;
 }
 /*
