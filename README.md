@@ -872,10 +872,14 @@ void i2sCallback() {
 - `I2S_BUFFER_SIZE` is a compile-time constant (default 1152 bytes, i.e. 2 x 576).
   `setSampleRate()` accepts 8 kHz-192 kHz but the F1 I2S clock divider cannot
   actually reach the top of that range at 72 MHz.
-- Compile gate: `ci/syntax-check.sh` compiles `I2S.cpp` against a pinned core for
-  the supported variants (`generic_stm32f103v`, `maple_ret6`). It uses
-  `arm-none-eabi-g++` when available and falls back to a host `-fsyntax-only`
-  check otherwise.
+- Compile gate: `ci/syntax-check.sh` compiles `I2S.cpp` and `Adafruit_MP3.cpp`
+  against a pinned core for the supported variants (`generic_stm32f103v`,
+  `maple_ret6`). It uses `arm-none-eabi-g++` when available and falls back to a
+  host `-fsyntax-only` check otherwise.
+- Tests: `ci/host-tests.sh` runs the zero-copy half handshake
+  (`mp3_zero_copy.h`) on the host against fake driver and decoder objects - which
+  half each DMA event hands back, the two-frames-per-mono-half split and the
+  underrun count - so that part needs no board.
 
 ## 📄 License
 

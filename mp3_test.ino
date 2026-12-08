@@ -7,8 +7,8 @@
    1  the decoder's frame buffer is attached to the I2S driver, so the DMA reads
       the decoder's output directly and no PCM is copied at all. The DMA
       callback only says which half is free and sets a flag; loop() does the
-      decoding. An underrun counter reports halves that finished before the
-      previous one had been refilled.
+      decoding (see mp3_zero_copy.h). An underrun counter reports halves that
+      finished before the previous one had been refilled.
 
    0  the previous path: the I2S callback copies decoded samples into the
       built-in DMA buffer with Adafruit_MP3::getSamples().
@@ -21,6 +21,7 @@
 I2SClass I2S (SPI2);
 
 #include "./Adafruit_MP3/src/Adafruit_MP3.h"
+#include "mp3_zero_copy.h"
 
 #define VOLUME_MAX 1023
 
@@ -39,11 +40,8 @@ File dataFile;
 Adafruit_MP3 player;
 
 #if MP3_ZERO_COPY
-int16_t *pcm;                // the decoder's frame buffer, attached to the I2S driver
-uint16_t halfSamples;        // samples in one DMA half (2304 at 16 bit)
-volatile int16_t *nextHalf;  // the half the DMA has finished with
-volatile bool frameWanted;   // ... and that it wants refilled
-volatile uint32_t underruns; // halves that finished before being refilled
+/* The half handshake, in a header so it can be tested on a PC (ci/host-tests.sh). */
+Mp3ZeroCopy<Adafruit_MP3, I2SClass> zc(player, I2S);
 #else
 volatile uint16_t buffersize16;
 volatile int16_t * bufferptr;
@@ -52,47 +50,21 @@ volatile bool getNextFrame;
 
 #if MP3_ZERO_COPY
 /*
- * Refill one DMA half.
- *
- * A stereo frame is 2304 samples, exactly one half, so one frame is enough. A
- * mono frame is half of that, so two frames go into the half: the extra decode
- * costs nothing that matters and needs no second buffer, which is the point of
- * the zero-copy path. (MPEG-2/2.5 mono is 576 samples a frame and would still
- * leave a quarter stale; those rates are not what this example targets.)
- *
- * Runs in loop(), not in the DMA callback: tick() takes about a millisecond,
- * and a half lasts 26 ms at 44.1 kHz.
- */
-void fillHalf(int16_t *dst, uint16_t samples) {
-    player.setOutputBuffer(dst);
-    player.tick();
-    if (player.channelCount() == 1) {
-        player.setOutputBuffer(dst + samples / 2);
-        player.tick();
-    }
-}
-
-/*
- * Half done: the half that just finished playing is the free one. Hand it to the
- * decoder and let loop() fill it - nothing is copied here, which is why this
- * interrupt is a handful of instructions instead of 8 memcpy loops.
+ * Half done: the half that just finished playing is the free one. The handler
+ * only publishes it and sets a flag - loop() fills it, because a decode takes
+ * about a millisecond and a half lasts 26 ms at 44.1 kHz.
  */
 void i2sCallback() {
-    int16_t *free;
     switch(I2S.event){
     case DMA_TRANSFER_HALF_COMPLETE:   // first half played, DMA is on the second
-        free = (int16_t *)I2S.bufferPtr();
+        zc.halfDone(true);
         break;
     case DMA_TRANSFER_COMPLETE:        // second half played, DMA wrapped
-        free = (int16_t *)I2S.bufferPtr() + I2S.halfBufferSize() / 2;
+        zc.halfDone(false);
         break;
     default:
-        return;
+        break;
     }
-    //the previous half was never refilled: it is going to be heard again
-    if (frameWanted) underruns++;
-    nextHalf = free;
-    frameWanted = true;
 }
 #else
 void i2sCallback() {
@@ -183,11 +155,10 @@ void setup() {
   /*
    * Point the driver at the decoder's frame buffer. It is one contiguous
    * 9216-byte block: two 4608-byte halves, one MP3 frame each, so the DMA can
-   * play it as it is.
+   * play it as it is. begin() latches nothing about the buffer - every size is
+   * read when start() programs the DMA - so attaching here is fine.
    */
-  pcm = player.sampleBuffer();
-  halfSamples = player.sampleBufferBytes() / 2 / sizeof(int16_t);
-  if (!I2S.attachBuffer((void *)pcm, player.sampleBufferBytes())) {
+  if (!zc.attach(player.sampleBuffer(), player.sampleBufferBytes())) {
       Serial.println("attachBuffer() refused the decoder buffer!");
       while (1);
   }
@@ -198,12 +169,11 @@ void setup() {
    * plays uninitialised memory.
    */
   player.tick();
-  fillHalf(pcm, halfSamples);
-  fillHalf(pcm + halfSamples, halfSamples);
+  zc.prime();
   Serial.print("Decoding to the DMA buffer, ");
   Serial.print(player.channelCount() == 1 ? "mono" : "stereo");
   Serial.print(", 2 x ");
-  Serial.print(halfSamples * 2);
+  Serial.print(zc.halfSamples() * 2);
   Serial.println(" bytes.");
 #else
   player.tick();
@@ -217,21 +187,18 @@ void setup() {
 void loop() {
 #if MP3_ZERO_COPY
   /*
-   * Serve the half the DMA has just finished with. The flag is cleared first:
-   * if the next half completes while we are decoding, the callback sets it
-   * again and the frame goes out on the following pass.
+   * Serve the half the DMA has just finished with. The flag is cleared inside
+   * service(): if the next half completes while we are decoding, the callback
+   * sets it again and the frame goes out on the following pass.
    */
-  if (frameWanted) {
-    frameWanted = false;
-    fillHalf((int16_t *)nextHalf, halfSamples);
-  }
+  zc.service();
 
   static uint32_t lastReport;
   uint32_t now = millis();
   if (now - lastReport >= 1000) {
     lastReport = now;
     Serial.print("underruns: ");
-    Serial.println(underruns);
+    Serial.println(zc.underruns);
   }
 #else
   player.tick();
