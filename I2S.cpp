@@ -68,7 +68,6 @@ private:
 };
 
 } // namespace
-#define armv7m_core_yield() __asm__ volatile ("wfe; sev; wfe");
 
 #if CYCLES_PER_MICROSECOND != 72
 /* TODO [0.2.0?] something smarter than this */
@@ -141,10 +140,10 @@ I2SClass::I2SClass(spi_dev *dev)
 }
 
 I2SClass::~I2SClass() {
-    spi_peripheral_disable(_i2s_d);
-    rcc_clk_disable(_i2s_d->clk_id); // clock setup
-    dma_detach_interrupt(_i2sDmaDev, _i2sTxDmaChannel);
-    dma_detach_interrupt(_i2sDmaDev, _i2sRxDmaChannel);
+    end();
+    if (_i2s_d != NULL) {
+        rcc_clk_disable(_i2s_d->clk_id); // clock setup
+    }
 }
 
 int I2SClass::begin(int mode, long sampleRate, int bitsPerSample, bool masterClock)
@@ -309,14 +308,29 @@ int I2SClass::begin(int mode, int bitsPerSample)
 void I2SClass::end()
 {
     /*
-     * Need to finish this up.
-     * Check the datasheet for all to check before disabling then disable device.
-     * Then set pins to input mode
+     * Stop first, then tear down.  In circular mode the DMA ISR returns before
+     * ever clearing _xf_active, so the old `while (_xf_active) yield;` spun
+     * forever for anyone who called end() after start().
      */
-    while (_xf_active) {
-        armv7m_core_yield();
+    if (_state != I2S_STATE_IDLE) {
+        stop();
     }
-    stop();
+
+    {
+        IrqLock lock;
+        _xf_active = 0;
+        _xf_pending = 0;
+        _xf_offset = 0;
+
+        dma_disable(_i2sDmaDev, _i2sTxDmaChannel);
+        dma_disable(_i2sDmaDev, _i2sRxDmaChannel);
+        dma_detach_interrupt(_i2sDmaDev, _i2sTxDmaChannel);
+        dma_detach_interrupt(_i2sDmaDev, _i2sRxDmaChannel);
+    }
+
+    i2s_dev_disable(_i2s_d);
+    spi_peripheral_disable(_i2s_d);
+
     _state = I2S_STATE_IDLE;
 }
 
