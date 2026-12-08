@@ -139,6 +139,13 @@ I2SClass::I2SClass(spi_dev *dev)
     _xf_active = 0;
     _xf_pending = 0;
     _xf_offset = 0;
+#if I2S_BUFFER_SIZE > 0
+    _xf_buf = (uint8_t *)_xf_data;
+    _xf_halfBytes = I2S_BUFFER_SIZE;
+#else
+    _xf_buf = NULL;
+    _xf_halfBytes = 0;
+#endif
     _width = 0;
     _sampleRate = 0;
     _circular = false;
@@ -330,6 +337,64 @@ bool I2SClass::setSampleRate(long sampleRate, bool masterClock){
 }
 
 
+/*
+ * Point the driver at a caller owned double buffer.
+ *
+ * Every access goes through xfHalf(), so an external buffer behaves exactly
+ * like the internal one. The caller keeps the promises the driver makes for
+ * its own array: 4-byte alignment (the DMA moves 16-bit words and peek() reads
+ * whole 32-bit samples), both halves a whole number of 32-bit words, and the
+ * memory reserved for the driver while a transfer is in flight.
+ *
+ * Refused while a transfer is running: the DMA command still points at the old
+ * buffer, so swapping it underneath would send or scribble on the wrong memory.
+ */
+bool I2SClass::attachBuffer(void *buffer, uint16_t bytes)
+{
+    if (buffer == NULL || ((uintptr_t)buffer & 3) != 0 || bytes < 16 || (bytes & 7) != 0) {
+        return false;
+    }
+
+    if (_xf_active || _state == I2S_STATE_TRANSMIT || _state == I2S_STATE_RECEIVE) {
+        return false;
+    }
+
+    {
+        IrqLock lock;
+        _xf_buf = (uint8_t *)buffer;
+        _xf_halfBytes = bytes / 2;
+        _xf_offset = 0;
+        _xf_pending = 0;
+    }
+
+    return true;
+}
+
+/*
+ * Go back to the buffer built into the class. False when the library was
+ * compiled without one (I2S_BUFFER_SIZE == 0).
+ */
+bool I2SClass::useInternalBuffer()
+{
+#if I2S_BUFFER_SIZE > 0
+    if (_xf_active || _state == I2S_STATE_TRANSMIT || _state == I2S_STATE_RECEIVE) {
+        return false;
+    }
+
+    {
+        IrqLock lock;
+        _xf_buf = (uint8_t *)_xf_data;
+        _xf_halfBytes = I2S_BUFFER_SIZE;
+        _xf_offset = 0;
+        _xf_pending = 0;
+    }
+
+    return true;
+#else
+    return false;
+#endif
+}
+
 /**
  * Starts TX or RX in circular DMA mode. Will not stop until stopped with the stop or pause functions.
  * The registered callback functions will be called at half and complete buffer transfer, and DMA will continue
@@ -338,9 +403,17 @@ bool I2SClass::setSampleRate(long sampleRate, bool masterClock){
  * @return true if the i2s device was ready and could be set to TX or RX mode.
  *         false if the i2s peripheral was already in TX or RX mode. In that it does not change anything.
  */
-
 bool I2SClass::start(bool isTX)
 {
+    /*
+     * Nothing to move without a buffer: that is only possible when the library
+     * is built with I2S_BUFFER_SIZE == 0 and the application has not attached
+     * one yet.
+     */
+    if (_xf_buf == NULL) {
+        return false;
+    }
+
     if (isTX) {
         switch (_state) {
         case I2S_STATE_READY:
@@ -357,9 +430,9 @@ bool I2SClass::start(bool isTX)
         _xf_offset = 0;
 
         dma_setup_transfer(_i2sDmaDev, _i2sTxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                (volatile uint16_t*)_xf_data, DMA_SIZE_16BITS, (DMA_CIRC_MODE | DMA_MINC_MODE |  DMA_FROM_MEM | DMA_HALF_TRNS | DMA_TRNS_CMPLT));
+                (volatile uint16_t*)_xf_buf, DMA_SIZE_16BITS, (DMA_CIRC_MODE | DMA_MINC_MODE |  DMA_FROM_MEM | DMA_HALF_TRNS | DMA_TRNS_CMPLT));
 
-        dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, I2S_BUFFER_SIZE); //send both buffers continually in circular mode (using I2S_BUFFER_SIZE for number of int16 to send)
+        dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, _xf_halfBytes); //one int16 per byte of a half, so this covers both halves
 
         /*
          * Clear this channel's ISR bits before arming the interrupt.  A flag left
@@ -391,9 +464,9 @@ bool I2SClass::start(bool isTX)
         _xf_offset = 0;
 
         dma_setup_transfer(_i2sDmaDev, _i2sRxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-                (uint16_t*)&_xf_data[0][0], DMA_SIZE_16BITS, (DMA_CIRC_MODE | DMA_MINC_MODE | DMA_HALF_TRNS | DMA_TRNS_CMPLT));
+                (uint16_t*)xfHalf(0), DMA_SIZE_16BITS, (DMA_CIRC_MODE | DMA_MINC_MODE | DMA_HALF_TRNS | DMA_TRNS_CMPLT));
 
-        dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE);
+        dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, _xf_halfBytes);
 
         dma_clear_isr_bits(_i2sDmaDev, _i2sRxDmaChannel); // see the note above
 
@@ -477,6 +550,9 @@ bool I2SClass::pause(bool pause)
  */
 bool I2SClass::_enterDirection(bool isTX)
 {
+    if (_xf_buf == NULL) {
+        return false;
+    }
     if (isTX) {
         switch (_state) {
         case I2S_STATE_READY:
@@ -510,9 +586,9 @@ bool I2SClass::_enterDirection(bool isTX)
 void I2SClass::_dmaStartTx(uint32_t xf_index)
 {
     dma_setup_transfer(_i2sDmaDev, _i2sTxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-            (volatile uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE |  DMA_FROM_MEM | DMA_TRNS_CMPLT));
+            (volatile uint16_t*)xfHalf(xf_index), DMA_SIZE_16BITS, (DMA_MINC_MODE |  DMA_FROM_MEM | DMA_TRNS_CMPLT));
 
-    dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, I2S_BUFFER_SIZE/2);
+    dma_set_num_transfers(_i2sDmaDev, _i2sTxDmaChannel, _xf_halfBytes / 2);
 
     dma_attach_interrupt(_i2sDmaDev, _i2sTxDmaChannel, _eventCallback);
 
@@ -529,9 +605,9 @@ void I2SClass::_dmaStartTx(uint32_t xf_index)
 void I2SClass::_dmaStartRx(uint32_t xf_index)
 {
     dma_setup_transfer(_i2sDmaDev, _i2sRxDmaChannel, &_i2s_d->regs->DR, DMA_SIZE_16BITS,
-            (uint16_t*)&_xf_data[xf_index][0], DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
+            (uint16_t*)xfHalf(xf_index), DMA_SIZE_16BITS, (DMA_MINC_MODE | DMA_TRNS_CMPLT));
 
-    dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, I2S_BUFFER_SIZE/2);
+    dma_set_num_transfers(_i2sDmaDev, _i2sRxDmaChannel, _xf_halfBytes / 2);
 
     dma_attach_interrupt(_i2sDmaDev, _i2sRxDmaChannel, _eventCallback);
 
@@ -567,7 +643,7 @@ void I2SClass::_rxArm()
     if (_xf_pending)
     {
         _xf_pending = false;
-        xf_count = I2S_BUFFER_SIZE;
+        xf_count = _xf_halfBytes;
     }
 
     _xf_active = true;
@@ -620,20 +696,20 @@ int I2SClass::peek()
     if (_width == 32)
     {
         if (xf_count >= 4) {
-            return *((int32_t*)&(((uint8_t*)&_xf_data[xf_index][0])[xf_count - 4]));
+            return *((int32_t*)&(xfHalf(xf_index)[xf_count - 4]));
         }
     }
 
     else if (_width == 16)
     {
         if (xf_count >= 2) {
-            return *((int16_t*)&(((uint8_t*)&_xf_data[xf_index][0])[xf_count - 2]));
+            return *((int16_t*)&(xfHalf(xf_index)[xf_count - 2]));
         }
     }
     else
     {
         if (xf_count >= 1) {
-            return *((uint8_t*)&(((uint8_t*)&_xf_data[xf_index][0])[xf_count - 1]));
+            return *((uint8_t*)&(xfHalf(xf_index)[xf_count - 1]));
         }
     }
     return 0;
@@ -685,7 +761,7 @@ int I2SClass::read(void* buffer, size_t size)
          * out; publishing first would let a completing transfer re-arm the DMA
          * onto the bytes still being read.
          */
-        memcpy(buffer, &(((uint8_t*)&_xf_data[xf_index][0])[xf_count]), size);
+        memcpy(buffer, xfHalf(xf_index) + xf_count, size);
     }
 
     {
@@ -713,7 +789,7 @@ size_t I2SClass::availableForWrite()
     }
 
     IrqLock lock;
-    return I2S_BUFFER_SIZE - (_xf_offset & 0x7fffffff);
+    return _xf_halfBytes - (_xf_offset & 0x7fffffff);
 }
 
 /**
@@ -818,8 +894,8 @@ size_t I2SClass::write(const void *buffer, size_t size)
         xf_index  = xf_offset >> 31;
         xf_count  = xf_offset & 0x7fffffff;
 
-        if ((xf_count + size) > I2S_BUFFER_SIZE) {
-            size = I2S_BUFFER_SIZE - xf_count;
+        if ((xf_count + size) > _xf_halfBytes) {
+            size = _xf_halfBytes - xf_count;
         }
 
         if (size)
@@ -830,7 +906,7 @@ size_t I2SClass::write(const void *buffer, size_t size)
 
     if (size)
     {
-        memcpy(&(((uint8_t*)&_xf_data[xf_index][0])[xf_count]), buffer, size);
+        memcpy(xfHalf(xf_index) + xf_count, buffer, size);
     }
 
     {
@@ -842,7 +918,7 @@ size_t I2SClass::write(const void *buffer, size_t size)
             xf_index  = xf_offset >> 31;
             xf_count  = xf_offset & 0x7fffffff;
 
-            if (xf_count == I2S_BUFFER_SIZE)
+            if (xf_count == _xf_halfBytes)
             {
                 _xf_active = true;
                 _xf_offset = (xf_index ^ 1) << 31;
@@ -915,7 +991,7 @@ void I2SClass::EventCallback()
          */
         if (xf_count == 0)
         {
-            _xf_offset = ((xf_index ^ 1) << 31) | I2S_BUFFER_SIZE;
+            _xf_offset = ((xf_index ^ 1) << 31) | _xf_halfBytes;
 
             _dmaStartRx(xf_index);
         }
@@ -942,7 +1018,7 @@ void I2SClass::EventCallback()
 
     else if (_state == I2S_STATE_TRANSMIT)
     {
-        if (xf_count == I2S_BUFFER_SIZE)
+        if (xf_count == _xf_halfBytes)
             /*
              * We have a full buffer to send, so let's send it.
              */
