@@ -862,19 +862,19 @@ void I2SClass::EventCallback()
     if (_circular == true){
         switch (_state) {
         case I2S_STATE_TRANSMIT:
-            // dma_get_irq_cause will clear the ISR flags for us
-            noInterrupts();
+            // Already in ISR context: dma_get_irq_cause clears the flags for us,
+            // and forcing interrupts() back on would re-enable a caller's
+            // critical section.
             event = dma_get_irq_cause(_i2sDmaDev, _i2sTxDmaChannel);
-            interrupts();
             if (_transmitCallback)
             {
                 _transmitCallback();
             }
             break;
         case I2S_STATE_RECEIVE:
-            noInterrupts();
-            event = dma_get_irq_cause(_i2sDmaDev, _i2sTxDmaChannel);
-            interrupts();
+            // This is the RX half: querying the TX channel left the RX flags set
+            // and reported the wrong cause.
+            event = dma_get_irq_cause(_i2sDmaDev, _i2sRxDmaChannel);
             if (_receiveCallback)
             {
                 _receiveCallback();
