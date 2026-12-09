@@ -1,0 +1,34 @@
+name: syntax-check
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  libmaple-compile:
+    name: Compile against libmaple STM32 core
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both are high-density parts that expose I2S3, i.e. variants the
+        # library actually builds on today.
+        include:
+          - variant: generic_stm32f103v
+            mcu: MCU_STM32F103VE
+          - variant: maple_ret6
+            mcu: MCU_STM32F103RE
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-arm-none-eabi
+
+      - name: Compile gate
+        env:
+          VARIANT: ${{ matrix.variant }}
+          MCU: ${{ matrix.mcu }}
+        run: bash ci/syntax-check.sh
