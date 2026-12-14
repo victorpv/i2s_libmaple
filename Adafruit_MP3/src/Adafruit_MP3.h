@@ -79,7 +79,14 @@ private:
 	int32_t sampRate = MP3_SAMPLE_RATE_DEFAULT;
 	uint8_t *readPtr;
 	uint8_t *writePtr;
-	uint8_t inBuf[INBUF_SIZE];
+	/*
+	 * Pinned to a 4-byte boundary on purpose. SdFat hands a sector read straight to
+	 * the SDIO DMA (SdioCard::readBlocks) only when the destination is word
+	 * aligned; otherwise every sector is bounced through the driver's 512-byte
+	 * scratch buffer and copied. Member order happens to align this today, but
+	 * nothing enforces it, so state it.
+	 */
+	__attribute__ ((aligned (4))) uint8_t inBuf[INBUF_SIZE];
 	uint8_t *inbufend;
 	bool playing = false;
 	
