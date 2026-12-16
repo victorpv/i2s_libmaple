@@ -183,7 +183,7 @@
 		void _rxArm();
 		
 		static void _i2s2EventCallback(void);
-#ifdef BOARD_HAVE_SPI3
+#if BOARD_HAVE_SPI3
 		static void _i2s3EventCallback(void);
 #endif
 		void EventCallback(void);

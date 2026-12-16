@@ -65,6 +65,11 @@ This project implements a standalone MP3 player on STM32F1 series microcontrolle
 - Any STM32F1 with the libmaple/STM32duino core, SPI2/SPI3 and 64 KB of RAM.
   The 20 KB Blue Pill (STM32F103C8) is too small: the decoder alone needs about 36 KB.
 
+> **Note on small boards (48-pin STM32F103C8, Blue Pill):**
+> - **No SPI3.** The STM32F103C8 has SPI1 and SPI2 only. I2S2 on PB12/PB13/PB15 works. `I2SClass I2S(SPI3)` does not work, because the chip has no SPI3 and no DMA2.
+> - **No MCK pin.** PC6 (I2S2_MCK) and PC7 (I2S3_MCK) exist only on 64-pin and larger packages (STM32F103R, V, Z). The MAX98357A does not need MCK. Audio chips that need a master clock cannot use the Blue Pill. Call `begin()` and `setSampleRate()` with `masterClock = false` (the default).
+> - **No SDIO.** Pins PC8-PC12 and PD2 exist only on 64-pin and larger packages. The SDIO wiring below needs a larger board, for example STM32F103R or STM32F103V. A Blue Pill needs a SPI SD card module instead.
+
 ---
 
 ## 🔧 Hardware Requirements
@@ -95,6 +100,8 @@ This project implements a standalone MP3 player on STM32F1 series microcontrolle
 ## 🔌 Wiring Diagram
 
 ### STM32F1 + MAX98357A + SD Card (SDIO)
+
+> **Note:** The SDIO pins PC8-PC12 and PD2 in this diagram are not on the 48-pin Blue Pill. Use this wiring on a 64-pin or larger STM32F103 board (for example R or V). On a Blue Pill, connect only the I2S pins PB12, PB13 and PB15, and use a SPI SD card module.
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -673,6 +680,8 @@ void i2sCallback() {
 
 ### Default Pinout (STM32F103C8T6, SPI2/I2S2)
 
+> **Note:** The I2S2_MCK (PC6) and SDIO rows exist only on 64-pin and larger packages. They are not available on the 48-pin STM32F103C8 (Blue Pill).
+
 | Signal | STM32 Pin | Port | AF | Function |
 |--------|-----------|------|----|----------|
 | I2S2_WS (LRCK) | PB12 | GPIOB | AF0 | Word Select / Left-Right Clock |
@@ -693,7 +702,7 @@ void i2sCallback() {
 // SDIO pins: AF Push-Pull, 50MHz, Pull-Up (CMD, D0-D3)
 ```
 
-### Alternative: SPI3/I2S3 (F103VE/VG/VT/ZG only)
+### Alternative: SPI3/I2S3 (F103VE/VG/VT/ZG only, not on the Blue Pill)
 
 | Signal | STM32 Pin | Port | AF |
 |--------|-----------|------|----|

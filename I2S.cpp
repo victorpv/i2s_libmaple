@@ -36,6 +36,28 @@
 static I2SClass *volatile _i2s2_this = NULL;
 static I2SClass *volatile _i2s3_this = NULL;
 
+/* I2S MCLK output pins. PC6 (I2S2) and PC7 (I2S3) exist only on packages
+ * with more than 40 GPIO pins. Small packages, for example the 48-pin
+ * STM32F103C8/CB of the Blue Pill, do not have these pins.
+ * Change the pin with -DBOARD_I2S2_MCK_PIN=... or -DBOARD_I2S3_MCK_PIN=... */
+#define I2S_MCK_NONE 0xFF
+
+#ifndef BOARD_I2S2_MCK_PIN
+#if defined(BOARD_NR_GPIO_PINS) && (BOARD_NR_GPIO_PINS > 40)
+#define BOARD_I2S2_MCK_PIN PC6
+#else
+#define BOARD_I2S2_MCK_PIN I2S_MCK_NONE
+#endif
+#endif
+
+#ifndef BOARD_I2S3_MCK_PIN
+#if defined(BOARD_NR_GPIO_PINS) && (BOARD_NR_GPIO_PINS > 40)
+#define BOARD_I2S3_MCK_PIN PC7
+#else
+#define BOARD_I2S3_MCK_PIN I2S_MCK_NONE
+#endif
+#endif
+
 #define I2S_STATE_IDLE     0
 #define I2S_STATE_READY    1
 #define I2S_STATE_RECEIVE  2
@@ -93,12 +115,12 @@ private:
 static const i2s_pins board_i2s_pins[] __FLASH__ = {
         {BOARD_SPI2_NSS_PIN,
          BOARD_SPI2_SCK_PIN,
-         PC6, //MCK pin,
+         BOARD_I2S2_MCK_PIN, //MCK pin,
          BOARD_SPI2_MOSI_PIN},
-#ifdef BOARD_HAVE_SPI3
+#if BOARD_HAVE_SPI3
         {BOARD_SPI3_NSS_PIN,
          BOARD_SPI3_SCK_PIN,
-         PC7, //MCK pin,
+         BOARD_I2S3_MCK_PIN, //MCK pin,
          BOARD_SPI3_MOSI_PIN},
 #endif
 };
@@ -125,6 +147,7 @@ I2SClass::I2SClass(spi_dev *dev)
         _i2s2_this = this;
         _eventCallback = &I2SClass::_i2s2EventCallback;
         break;
+#if BOARD_HAVE_SPI3
     case RCC_SPI3:
         _i2sDmaDev = DMA2;
         _i2sTxDmaChannel = DMA_CH2;
@@ -132,6 +155,7 @@ I2SClass::I2SClass(spi_dev *dev)
         _i2s3_this = this;
         _eventCallback = &I2SClass::_i2s3EventCallback;
         break;
+#endif
     default:
         ASSERT(0);
     }
@@ -209,6 +233,10 @@ int I2SClass::_beginCommon(uint16_t i2scfgr, uint16_t i2spr, bool masterClock)
     spi_peripheral_disable(_i2s_d);
 
     if (masterClock) {
+        const i2s_pins *mck_pins = dev_to_i2s_pins(_i2s_d);
+        if (!mck_pins || mck_pins->i2s_mck == I2S_MCK_NONE) {
+            return 0; // this board has no MCLK pin
+        }
         i2spr |= SPI_I2SPR_MCKOE; // enable Masterclock signal
     }
     configure_i2s_gpio(_i2s_d, masterClock);
@@ -312,6 +340,12 @@ bool I2SClass::setSampleRate(long sampleRate, bool masterClock){
     // 8000..96000 check and no longer reject rates begin() would accept.
     if (sampleRate < (long)MIN_SAMPLE_RATE || sampleRate > (long)MAX_SAMPLE_RATE) {
         return false;
+    }
+    if (masterClock) {
+        const i2s_pins *mck_pins = dev_to_i2s_pins(_i2s_d);
+        if (!mck_pins || mck_pins->i2s_mck == I2S_MCK_NONE) {
+            return false; // this board has no MCLK pin
+        }
     }
     if (_sampleRate == sampleRate) {
         return true;
@@ -1058,7 +1092,7 @@ void I2SClass::_i2s2EventCallback()
 {
     _i2s2_this->EventCallback();
 }
-#ifdef BOARD_HAVE_SPI3
+#if BOARD_HAVE_SPI3
 void I2SClass::_i2s3EventCallback()
 {
     _i2s3_this->EventCallback();
@@ -1081,7 +1115,7 @@ void I2SClass::_i2s3EventCallback()
 static const i2s_pins* dev_to_i2s_pins(spi_dev *dev) {
     switch (dev->clk_id) {
     case RCC_SPI2: return board_i2s_pins;
-#ifdef BOARD_HAVE_SPI3
+#if BOARD_HAVE_SPI3
     case RCC_SPI3: return &board_i2s_pins[1];
 #endif
     default:       return NULL;
@@ -1118,7 +1152,6 @@ static void configure_i2s_gpio(spi_dev *dev, bool masterclk) {
 
     const stm32_pin_info *i2s_ws = &PIN_MAP[pins->i2s_ws];
     const stm32_pin_info *i2s_ck = &PIN_MAP[pins->i2s_ck];
-    const stm32_pin_info *i2s_mck = &PIN_MAP[pins->i2s_mck];
     const stm32_pin_info *i2s_sd = &PIN_MAP[pins->i2s_sd];
 
     i2s_disable_pwm(i2s_ws);
@@ -1128,7 +1161,8 @@ static void configure_i2s_gpio(spi_dev *dev, bool masterclk) {
     gpio_set_mode(i2s_ck->gpio_device, i2s_ck->gpio_bit, GPIO_AF_OUTPUT_PP);
     gpio_set_mode(i2s_sd->gpio_device, i2s_sd->gpio_bit, GPIO_AF_OUTPUT_PP);
 
-    if (masterclk) {	
+    if (masterclk && pins->i2s_mck != I2S_MCK_NONE) {
+        const stm32_pin_info *i2s_mck = &PIN_MAP[pins->i2s_mck];
         i2s_disable_pwm(i2s_mck);
         gpio_set_mode(i2s_mck->gpio_device, i2s_mck->gpio_bit, GPIO_AF_OUTPUT_PP);
     }
