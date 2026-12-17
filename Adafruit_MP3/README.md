@@ -22,6 +22,10 @@ Every path starts with `begin()` and is fed by `setBufferCallback()`.
 `sampleBuffer()` and `sampleBufferBytes()` return the two decoded frames as one
 contiguous, 4-byte aligned block, ready for `I2SClass::attachBuffer()`.
 
+Each `Adafruit_MP3` object holds its own decoder and its own output buffer, about
+36 KB, so two objects can decode two streams. Declare the object globally: 36 KB
+on the stack overflows it.
+
 The example sketches are in `examples/`.
 
 ## Documentation
