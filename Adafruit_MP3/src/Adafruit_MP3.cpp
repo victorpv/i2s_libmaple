@@ -1,6 +1,7 @@
 #include "assembly.h"
 #include "Adafruit_MP3.h"
 #include "mp3common.h"
+#include "imdct36_bench.h"
 
 #if defined(__SAMD51__) // feather/metro m4
 
@@ -111,7 +112,6 @@ static inline void configureTimer()
 #elif defined(NRF52)
 
 	NVIC_DisableIRQ(MP3_IRQn);
-	NVIC_ClearPendingIRQ(MP3_IRQn);
 	NVIC_SetPriority(MP3_IRQn, 15);
 
 	disableTimer();
@@ -357,6 +357,33 @@ int Adafruit_MP3::findID3Offset(uint8_t *readPtr)
  *  @return     none
  ****************************************************************************************/
 int Adafruit_MP3::tick(){
+#ifdef IMDCT36_BENCH_ACTIVE
+	{
+		static uint32_t lastBench = 0;
+		uint32_t now = millis();
+		if ((uint32_t)(now - lastBench) >= 10000u) {
+			uint32_t calls, avgAsm, avgC, saved, pct;
+			lastBench = now;
+			xmp3_bench_read(&calls, &avgAsm, &avgC);
+			if (calls) {
+				saved = (avgC > avgAsm) ? (avgC - avgAsm) : 0;
+				pct = avgC ? (saved * 100u / avgC) : 0;
+				SerialUSB.print("IMDCT36 DWT cycles/call: asm ");
+				SerialUSB.print(avgAsm);
+				SerialUSB.print(", C ");
+				SerialUSB.print(avgC);
+				SerialUSB.print(", diff ");
+				SerialUSB.print(saved);
+				SerialUSB.print(" (");
+				SerialUSB.print(pct);
+				SerialUSB.print("%), samples ");
+				SerialUSB.println(calls);
+			} else {
+				SerialUSB.println("IMDCT36 DWT bench: no samples yet");
+			}
+		}
+	}
+#endif
 	noInterrupts();
 	if(outbufs[activeOutbuf].count == 0 && outbufs[!activeOutbuf].count > 0){
 		//time to swap the buffers
@@ -416,11 +443,8 @@ int Adafruit_MP3::tick(){
 		if(offset >= 0){
 			readPtr += offset;
 			bytesLeft -= offset;
-			//Serial.print("Decoding a frame took: ");
-		    uint32_t elapsed = micros();
 			//fill the inactive outbuffer
 			err = MP3Decode(hMP3Decoder, &readPtr, (int*) &bytesLeft, outbufs[!activeOutbuf].buffer + outbufs[!activeOutbuf].count, 0);
-			Serial.println(micros()-elapsed,DEC);
 			MP3DecInfo *mp3DecInfo = (MP3DecInfo *)hMP3Decoder;
 			outbufs[!activeOutbuf].count += mp3DecInfo->nGrans * mp3DecInfo->nGranSamps * mp3DecInfo->nChans;
 
@@ -516,3 +540,4 @@ void MP3_Handler()
 #if defined(NRF52)
 }
 #endif
+
