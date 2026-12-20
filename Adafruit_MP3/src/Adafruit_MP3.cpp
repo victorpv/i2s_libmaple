@@ -112,6 +112,7 @@ static inline void configureTimer()
 #elif defined(NRF52)
 
 	NVIC_DisableIRQ(MP3_IRQn);
+	NVIC_ClearPendingIRQ(MP3_IRQn);
 	NVIC_SetPriority(MP3_IRQn, 15);
 
 	disableTimer();
@@ -540,4 +541,3 @@ void MP3_Handler()
 #if defined(NRF52)
 }
 #endif
-
