@@ -44,6 +44,18 @@
 
 #include "coder.h"
 #include "assembly.h"
+#include "imdct36_bench.h"
+
+/* On ARM, use the hand-written Cortex-M3 (Thumb-2) version of IMDCT36()/idct9()
+ * in imdct36_thumb2.S. It is bit-exact with the C code below.
+ * Define IMDCT36_NO_ASM to build the C version instead. */
+#if defined(__arm__) && !defined(IMDCT36_NO_ASM)
+#define IMDCT36_USE_ASM
+#ifdef __cplusplus
+extern "C"
+#endif
+int xmp3_IMDCT36(int *xCurr, int *xPrev, int *y, int btCurr, int btPrev, int blockIdx, int gb);
+#endif
 
 /**************************************************************************************
  * Function:    AntiAlias
@@ -91,7 +103,7 @@
 		a0 = x[-3];			c0 = *c;	c++;	b0 = x[2];		c1 = *c;	c++;
 		x[-3] = (MULSHIFT32(c0, a0) - MULSHIFT32(c1, b0)) << 1;	
 		x[2] =  (MULSHIFT32(c0, b0) + MULSHIFT32(c1, a0)) << 1;
-
+		
 		a0 = x[-4];			c0 = *c;	c++;	b0 = x[3];		c1 = *c;	c++;
 		x[-4] = (MULSHIFT32(c0, a0) - MULSHIFT32(c1, b0)) << 1;	
 		x[3] =  (MULSHIFT32(c0, b0) + MULSHIFT32(c1, a0)) << 1;
@@ -127,7 +139,7 @@
  * Return:      none
  * 
  * Notes:       produces 9 output samples from 18 input samples via symmetry
- *              all blocks gain at least 1 guard bit via window (long blocks get extra
+ *              all blocks gain at least 1 guard bit via window (long blocks get extra 
  *                sign bit, short blocks can have one addition but max gain < 1.0)
  **************************************************************************************/
 static void WinPrevious(int *xPrev, int *xPrevWin, int btPrev)
@@ -243,6 +255,7 @@ static int FreqInvertRescale(int *y, int *xPrev, int blockIdx, int es)
  * float c3 = sin(u);          
  * float c4 = sin(2*u);
  */
+#if !defined(IMDCT36_USE_ASM) || defined(IMDCT36_BENCH_ACTIVE)
 static const int c9_0 = 0x6ed9eba1;
 static const int c9_1 = 0x620dbe8b;
 static const int c9_2 = 0x163a1a7e;
@@ -463,6 +476,47 @@ static const int fastWin36[18] = {
 	return mOut;
 }
 
+#endif /* !IMDCT36_USE_ASM || IMDCT36_BENCH_ACTIVE */
+
+#ifdef IMDCT36_BENCH_ACTIVE
+/* DWT cycle counter registers (Cortex-M3). */
+#define BENCH_DEMCR    (*(volatile uint32_t *)0xE000EDFC)
+#define BENCH_DWT_CTRL (*(volatile uint32_t *)0xE0001000)
+#define BENCH_CYCCNT   (*(volatile uint32_t *)0xE0001004)
+
+static uint32_t benchCalls;
+static uint32_t benchAsmCycles;
+static uint32_t benchCCycles;
+
+static void benchInit(void)
+{
+	static int done = 0;
+	if (!done) {
+		done = 1;
+		BENCH_DEMCR |= (1u << 24);	/* TRCENA */
+		BENCH_CYCCNT = 0;
+		BENCH_DWT_CTRL |= 1u;		/* CYCCNTENA */
+		__asm__ __volatile__("dsb" ::: "memory");
+	}
+}
+
+int xmp3_bench_read(uint32_t *calls, uint32_t *avgAsm, uint32_t *avgC)
+{
+	*calls = benchCalls;
+	if (benchCalls) {
+		*avgAsm = benchAsmCycles / benchCalls;
+		*avgC = benchCCycles / benchCalls;
+	} else {
+		*avgAsm = 0;
+		*avgC = 0;
+	}
+	benchCalls = 0;
+	benchAsmCycles = 0;
+	benchCCycles = 0;
+	return 0;
+}
+#endif /* IMDCT36_BENCH_ACTIVE */
+
 static int c3_0 = 0x6ed9eba1;	/* format = Q31, cos(pi/6) */
 static int c6[3] = { 0x7ba3751d, 0x5a82799a, 0x2120fb83 };	/* format = Q31, cos(((0:2) + 0.5) * (pi/6)) */
 
@@ -641,7 +695,38 @@ static int HybridTransform(int *xCurr, int *xPrev, int y[BLOCK_SIZE][NBANDS], Si
 			 prevWinIdx = 0;
 
 		/* do 36-point IMDCT, including windowing and overlap-add */
+#ifdef IMDCT36_USE_ASM
+#ifdef IMDCT36_BENCH_ACTIVE
+		static uint32_t benchCallCount;
+		if ((benchCallCount++ & 7u) == 0) {
+			/* time asm then C on the same input; C is bit-exact with asm */
+			int xPrevSave[9];
+			uint32_t t0, t1, t2, t3;
+			int rAsm, rC, k;
+			for (k = 0; k < 9; k++)
+				xPrevSave[k] = xPrev[k];
+			benchInit();
+			t0 = BENCH_CYCCNT;
+			rAsm = xmp3_IMDCT36(xCurr, xPrev, &(y[0][i]), currWinIdx, prevWinIdx, i, bc->gbIn);
+			t1 = BENCH_CYCCNT;
+			for (k = 0; k < 9; k++)
+				xPrev[k] = xPrevSave[k];
+			t2 = BENCH_CYCCNT;
+			rC = IMDCT36(xCurr, xPrev, &(y[0][i]), currWinIdx, prevWinIdx, i, bc->gbIn);
+			t3 = BENCH_CYCCNT;
+			benchAsmCycles += t1 - t0;
+			benchCCycles += t3 - t2;
+			benchCalls++;
+			mOut |= rAsm | rC;
+		} else {
+			mOut |= xmp3_IMDCT36(xCurr, xPrev, &(y[0][i]), currWinIdx, prevWinIdx, i, bc->gbIn);
+		}
+#else
+		mOut |= xmp3_IMDCT36(xCurr, xPrev, &(y[0][i]), currWinIdx, prevWinIdx, i, bc->gbIn);
+#endif
+#else
 		mOut |= IMDCT36(xCurr, xPrev, &(y[0][i]), currWinIdx, prevWinIdx, i, bc->gbIn);
+#endif
 		xCurr += 18;
 		xPrev += 9;
 	}
